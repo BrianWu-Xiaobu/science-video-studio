@@ -1,0 +1,287 @@
+"""One isolated text request, using the locally authenticated Codex CLI."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+from time import monotonic
+from pydantic import ValidationError
+from .schemas import Input, Result, Manuscript, ModelText, Research
+import re
+
+PROMPT = (Path(__file__).parent / "prompts/editor-v1.txt").read_text()
+
+
+RESEARCH_PROMPT = (Path(__file__).parent / "prompts/research-v1.txt").read_text()
+SCRIPT_PROMPT = (Path(__file__).parent / "prompts/script-v1.txt").read_text()
+
+
+class ModelFailure(Exception):
+    pass
+
+
+def interpret(data: Input, text: str):
+    try:
+        raw = (
+            text.strip()
+            .removeprefix("```json")
+            .removeprefix("```")
+            .removesuffix("```")
+            .strip()
+        )
+        if data.mode == "research":
+            try:
+                research = Research.model_validate_json(raw)
+            except ValidationError:
+                raise ModelFailure(
+                    "未取得足够的可定位来源或完整结构。已保留选题，未写稿。"
+                ) from None
+            return Result(**research.model_dump(), revision="")
+        if data.mode == "script":
+            manuscript = Manuscript.model_validate_json(raw)
+            if not data._approved or len(manuscript.scenes) != len(
+                data._approved["outline"]
+            ):
+                raise ModelFailure("稿件与确认的结构不一致，已保留结构。")
+            lines = [s.narration.strip() for s in manuscript.scenes]
+            if (
+                len(set(lines)) != len(lines)
+                or any(not s.visual.strip() for s in manuscript.scenes)
+                or not manuscript.title.strip()
+                or any(not x.strip() for x in manuscript.checks)
+                or any(
+                    len(v) < 5
+                    or re.search(
+                        r"^(?:#{1,6}|镜头\s*\d|画面[：:]|旁白[：:]|请查找|待核实[：:]|建议拍摄|[0-9]+[、. ]+请)",
+                        v,
+                    )
+                    for v in lines
+                )
+            ):
+                raise ValueError()
+            body = "\n\n".join(lines)
+            short = re.search(r"(?:短句|\d{1,2}\s*秒|一句话讲|字以内)", data.text)
+            if len(body) < (
+                20
+                if short or sum(s["seconds"] for s in data._approved["outline"]) < 35
+                else 100
+            ):
+                raise ValueError()
+            return Result(
+                summary=manuscript.title.strip(),
+                revision=body,
+                points=[],
+                scenes=manuscript.scenes,
+                checks=manuscript.checks,
+            )
+        result = Result(**ModelText.model_validate_json(raw).model_dump())
+        if not result.summary.strip():
+            raise ValueError()
+        if data.mode == "rewrite":
+            if not result.revision.strip() or result.points:
+                raise ValueError()
+            result.revision = data.apply(result.revision)
+        elif (
+            not result.points
+            or result.revision
+            or any(
+                not pt.title.strip() or not pt.detail.strip() for pt in result.points
+            )
+        ):
+            raise ValueError()
+        return result
+    except (ValidationError, ValueError):
+        raise ModelFailure("这次返回的格式不完整。原稿已保留，请重新尝试。") from None
+
+
+def prompt(data):
+    if data.mode == "script":
+        if not data._approved:
+            raise ModelFailure("请先确认本期结构。")
+        return SCRIPT_PROMPT + json.dumps(data._approved, ensure_ascii=False)
+    return (
+        (RESEARCH_PROMPT if data.mode == "research" else PROMPT)
+        + "\n"
+        + json.dumps(
+            dict(mode=data.mode, text=data.excerpt(), instruction=data.instruction),
+            ensure_ascii=False,
+        )
+    )
+
+
+def reason(msg):
+    x = msg.lower()
+    if any(
+        s in x
+        for s in ("usage limit", "quota", "credits", "rate limit", "429", "exceeded")
+    ):
+        return "当前额度不足或请求受限，已停止。请等待额度恢复，不会切换付费接口。"
+    if "auth" in x or "login" in x or "401" in x:
+        return "请在本机登录 Codex 后重试，原文仍在。"
+    return "暂时无法连接 Codex，请检查网络和本机登录。原文仍在。"
+
+
+def run_model(data: Input, metrics=None):
+    if data.mode == "save" or not data.consent:
+        raise ModelFailure("未确认发送。")
+    body = prompt(data)
+    search = data.mode == "research" and data.web_consent
+    m = metrics if metrics is not None else {}
+    model = os.getenv("STUDIO_MODEL", "").strip()
+    m.update(model=model or "Codex CLI（账号默认）", attempts=0)
+    executable = shutil.which("codex")
+    if not executable:
+        raise ModelFailure("未找到本机 Codex，仍可仅保存。")
+    env = {
+        k: os.environ[k]
+        for k in (
+            "HOME",
+            "PATH",
+            "USER",
+            "TMPDIR",
+            "LANG",
+            "CODEX_HOME",
+            "HTTPS_PROXY",
+            "HTTP_PROXY",
+            "NO_PROXY",
+            "SSL_CERT_FILE",
+        )
+        if k in os.environ
+    }
+    with tempfile.TemporaryDirectory(prefix="studio-") as directory:
+        auth = subprocess.run(
+            [executable, "login", "status"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            env=env,
+            cwd=directory,
+        )
+        if (
+            auth.returncode
+            or "logged in using chatgpt" not in (auth.stderr + auth.stdout).lower()
+        ):
+            raise ModelFailure("请先用 ChatGPT 账号登录本机 Codex。不会使用付费 API。")
+        schema = Path(directory) / "response.json"
+        schema.write_text(
+            json.dumps(
+                (
+                    Research
+                    if search
+                    else Manuscript
+                    if data.mode == "script"
+                    else ModelText
+                ).model_json_schema()
+            )
+        )
+        args = [
+            executable,
+            "exec",
+            "--json",
+            "--ephemeral",
+            "--ignore-user-config",
+            "--no-subagents",
+            "--no-read-memories",
+            "--sandbox",
+            "read-only",
+            "--web-search",
+            "live" if search else "disabled",
+            "--skip-git-repo-check",
+            "--output-schema",
+            str(schema),
+            "-c",
+            "project_doc_max_bytes=0",
+            "--effort",
+            "low",
+        ]
+        for feature in (
+            "shell_tool",
+            "unified_exec",
+            "apps",
+            "plugins",
+            "image_generation",
+            "multi_agent_v2",
+        ):
+            args.extend(["--disable", feature])
+        if model:
+            args.extend(["-m", model])
+        started = monotonic()
+        m["attempts"] = 1
+        try:
+            proc = subprocess.run(
+                [*args, "-"],
+                cwd=directory,
+                input=body,
+                text=True,
+                capture_output=True,
+                timeout=float(os.getenv("STUDIO_TIMEOUT", "180" if search else "100")),
+                env=env,
+            )
+        except subprocess.TimeoutExpired:
+            raise ModelFailure(
+                "等待时间过长，已停止。原稿仍在，可稍后重新尝试。"
+            ) from None
+        finally:
+            m["duration"] = round(monotonic() - started, 2)
+        message = ""
+        searches = 0
+        unknown = False
+        after_search = False
+        for line in proc.stdout.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if event.get("model"):
+                m["model"] = event["model"]
+            item = event.get("item", {})
+            if event.get("type") == "item.completed":
+                # In CLI 0.180, a hosted web_search is followed by a generic
+                # tool_call("exec") marker. Only pair adjacent completed items.
+                paired = (
+                    after_search
+                    and item.get("type") == "tool_call"
+                    and item.get("tool") == "exec"
+                )
+                after_search = search and item.get("type") == "web_search"
+                if paired:
+                    continue
+                if item.get("type") == "agent_message":
+                    message = item.get("text", "")
+                elif search and item.get("type") == "web_search":
+                    searches += 1
+                elif (
+                    search
+                    and item.get("type") in {"tool_call", "function_call_output"}
+                    and (item.get("tool") or item.get("name"))
+                    in {
+                        "web_search",
+                        "web.search",
+                        "web.run",
+                        "web",
+                        "web_search_call",
+                        "web.open",
+                        "web.find",
+                        "web_search_preview",
+                    }
+                ):
+                    # Metadata may accompany the actual search event. Only the
+                    # dedicated web_search event proves a search was performed.
+                    continue
+                elif item.get("type") not in ("reasoning", "todo_list", "error"):
+                    unknown = True
+            if event.get("usage"):
+                m.update(event["usage"])
+        if unknown:
+            raise ModelFailure("出现未授权的工具事件，已停止并保留原文。")
+        if proc.returncode or not message:
+            raise ModelFailure(reason(proc.stdout + proc.stderr))
+        if search:
+            m["searches"] = searches
+            if not searches:
+                raise ModelFailure(
+                    "这次未取得网页检索记录。已停止，不会用未检索的内容写稿。"
+                )
+        return interpret(data, message)

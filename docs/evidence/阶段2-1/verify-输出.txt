@@ -1,0 +1,93 @@
+verify.sh 自检  2026-12-24 20:20:22  产品：科普编导（.）
+
+================ 1. mock 自动化测试 ================
+............................                                             [100%]
+=============================== warnings summary ===============================
+.venv/lib/python3.12/site-packages/fastapi/testclient.py:1
+  ./backend/.venv/lib/python3.12/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+28 passed, 1 warning in 0.77s
+
+ RUN  v4.1.12 ./frontend
+
+
+ Test Files  1 passed (1)
+      Tests  17 passed (17)
+   Start at  20:20:24
+   Duration  124ms (transform 24ms, setup 0ms, import 33ms, tests 3ms, environment 0ms)
+
+结果：通过（28/28）；前端测试通过
+
+================ 2. 真实模型冒烟记录（docs/evidence/<阶段>/冒烟记录.md，须由冒烟脚本写入，格式见通用手册第十节） ================
+有：docs/evidence/阶段2-1/冒烟记录.md，模型 OpenAI / Codex CLI（账号默认），9 次真实调用，最近一次 2026-12-24 20:20:17
+结果：有记录（OpenAI / Codex CLI（账号默认），9 次，最近 2026-12-24 20:20:17）
+
+================ 3. 密钥排除（扫描整个仓库会进 git 的文件，以及本产品的构建产物） ================
+通过：没有 .env 文件被 git 跟踪。
+通过：会进仓库的文件中未发现密钥样式字符串。
+通过：构建产物 projects/科普编导/frontend/.next 未发现密钥样式字符串。
+结果：通过
+
+================ 4. 数据重启恢复（verify.sh 自己起服务、写随机标记、杀进程、再起、读回；钩子 scripts/restart-check.sh 只提供 start/write/read/stop） ================
+通过：起服务（PID 31450）→ 写入随机标记 → 杀掉 → 再起（PID 31477）→ 按 ID 1bfe4cefc12b4c37bf6dab38e51a18b5 读回，标记一致。
+结果：通过（进程 31450→31477，随机标记读回一致）
+
+================ 5. 前端类型检查 / Lint / 生产构建 ================
+
+> science-studio@0.1.0 lint
+> eslint app
+
+
+> science-studio@0.1.0 build
+> next build --webpack
+
+▲ Next.js 16.5.3 (webpack)
+⚠ Warning: Next.js ignored package-lock.json in ~ because it is outside the current Git repository (~/orca/projects/Personal Agent/idea-to-launch-kit).
+ To use this directory, set `outputFileTracingRoot` in your Next.js config.
+
+✓ Running next.config.mjs took 14ms
+
+  Creating an optimized production build ...
+✓ Compiled successfully in 832ms
+  Running TypeScript ...
+  Finished TypeScript in 756ms ...
+  Collecting page data using 5 workers ...
+  Generating static pages using 5 workers (0/4) ...
+  Generating static pages using 5 workers (1/4) 
+  Generating static pages using 5 workers (2/4) 
+  Generating static pages using 5 workers (3/4) 
+✓ Generating static pages using 5 workers (4/4) in 165ms
+  Finalizing page optimization ...
+  Collecting build traces ...
+
+Route (app)
+┌ ○ /
+├ ○ /_not-found
+└ ○ /icon.svg
+
+
+○  (Static)  prerendered as static content
+
+结果：通过
+
+================ 6. 文件齐全与位置（AGENTS.md 第 7 节的产出清单；根目录不放产品文件；前面阶段有没有被跳过） ================
+通过：根目录没有放错位置的文件。
+有：docs/阶段文档/阶段2-1技术开发文档.md
+有：docs/项目状态.md
+有：README.md
+有：docs/evidence/阶段2-1/照着做清单.md
+有：docs/evidence/阶段2-1/是否表.md
+有：docs/evidence/阶段2-1/ 下 7 张截图
+通过：前面阶段（阶段0 阶段1）的产物都在。
+结果：通过
+
+================ 汇总（抄进是否表的就是这六行） ================
+是否表第 2 项  mock 测试：      通过（28/28）；前端测试通过
+是否表第 3 项  真实模型冒烟：   有记录（OpenAI / Codex CLI（账号默认），9 次，最近 2026-12-24 20:20:17）
+是否表第 4 项  前端检查与构建： 通过
+是否表第 5 项  密钥排除：       通过
+是否表第 6 项  重启后数据恢复： 通过（进程 31450→31477，随机标记读回一致）
+是否表第 10 项 文件齐全与位置： 通过
+总判定：六项全部通过或不适用。
