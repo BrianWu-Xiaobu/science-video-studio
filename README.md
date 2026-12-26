@@ -1,68 +1,145 @@
-# 科普编导 · 自带 API Key 的创作工作台
+<div align="center">
 
-[本机工作台](http://127.0.0.1:3000) 和腾讯云内测版默认使用 [DeepSeek 官方 API Key](https://platform.deepseek.com/api_keys)，也可以选择 [OpenAI API Key](https://platform.openai.com/api-keys)。DeepSeek 使用 [Responses API](https://api-docs.deepseek.com/zh-cn/guides/responses_api/) 和 `deepseek-v4-pro`，OpenAI 使用 `gpt-5.4-mini`。连接时仅向所选服务查询模型访问权限，不发送稿件。验证成功不代表账户余额充足。创作和检索用量由所选账户承担。没有公共备用密钥，不调用本机 Codex，也不会在失败时改用另一家服务。
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+  <img src="assets/logo.svg" alt="科普编导的行星场记板" width="180">
+</picture>
 
-输入想法、已有选题、文字、Word、字幕、带文本字幕的视频或公开网页。确认定位、角度和结构后，核查员为关键事实查找依据。确认资料再写稿并独立审稿。逐字稿可查看出处、编辑和导出，确认后进入标题、封面与打包下载。
+# 科普编导 · AI 视频创作工作台
 
-## 密钥和项目归属
+**从一个好问题，到一份能开拍的科普脚本**
 
-- 原始密钥只在连接时交给工作台后端，云端通过 HTTPS 传输，密钥保存在服务进程内存。浏览器标签页仅暂存会话凭证，刷新可继续使用。闲置一小时、连接满八小时或重启服务后需重新连接。共用电脑请在「API Key 设置」中主动断开。已发出的请求仍可能计费。
-- 工作区按服务商与密钥区分。本机与云端各用一套数据库。同一把密钥可以重新打开原有项目，切换密钥会打开另一个工作区。请勿共享密钥。撤销或轮换前先导出需要保留的成果。这里尚未接入独立用户账号。
-- 旧项目不会自动归给首次连接者。如需迁移，请在连接页展开「迁移旧版的本机项目」，输入运行目录中 `legacy-workspace.code` 的一次性迁移码。它会将所有未绑定的旧项目归到本次验证成功的密钥。请私下保管迁移码。
-- 默认运行目录为 `data/`，可通过 `STUDIO_DIR` 指定。停服后备份整个目录，特别保留 `studio.db` 与 `workspace.secret`，后者用于定位工作区。不要将目录、迁移码或密钥提交至仓库。
+你决定讲给谁听、从哪儿讲起。三个 AI 助手分工写稿、查证、审稿，最后把逐字稿、分镜和封面一起交给你。
 
-## 历史设计参考
+![面向人群](https://img.shields.io/badge/面向-知识创作者-21875b)
+![版本](https://img.shields.io/badge/版本-邀请内测-d85c32)
+![运行](https://img.shields.io/badge/运行-本地网页-475569)
+![模型](https://img.shields.io/badge/模型-DeepSeek%20%7C%20OpenAI-20252b)
+![语言](https://img.shields.io/badge/语言-中文-3974b9)
 
-- [八个页面与交互说明](design/科普编导-页面设计交接-V2.md)
-- [桌面交互原型](design/科普编导-V2-桌面原型.html) 可下载后用浏览器打开。
-- [设计预览](design/V2%20设计预览) · [桌面首页](design/科普编导-首页-桌面.png) · [手机首页](design/科普编导-首页-手机.png)
+[产品预览](#-产品预览) · [快速开始](#-快速开始) · [三个 Agent 的分工](#-三个-agent-的分工) · [下载成品](#-下载成品) · [运行与维护](docs/operations.md)
 
-本项目从 [idea-to-launch-kit](https://github.com/hubooooooo/idea-to-launch-kit) 的产品目录独立整理。[工具包许可](TOOLKIT-LICENSE) 随附。历史记录中的 kit.sh 与 verify.sh 属于上游工具包，本仓库可直接运行下方前后端测试。
+</div>
 
-## 打开工作台
+---
 
-首次启动请先按下方步骤安装依赖并构建前端。可以双击产品目录的「启动科普编导.command」打开工作台。需要重新启动时，在本产品目录运行以下命令，保持终端窗口打开，按 Ctrl+C 停止。
+## ✨ 这是什么
+
+假如你想给中学生拍一分钟视频，回答「白天为什么也能看见月亮？」。你可以从放学路上的一张照片讲起，也可以拿一盏台灯、一颗小球做实验。**选了不同的开场，后面的章节、要查的资料和镜头也会跟着变。**
+
+科普编导把这些决定放在一个项目里。你可以从一句想法开始，也可以带着参考片、大纲或旧稿，直接做眼下需要的那一步。
+
+| 手头有什么 | 在工作台里怎么做 |
+| --- | --- |
+| 只有一个方向 | 写下想法，选择「自动选择」，补充观众和时长，再比较不同讲法。 |
+| 一条节奏很好的参考片 | 选「拆讲法」，提取开场、转折和收尾。点「只借讲法，另起选题」，给自己的题目重新找依据。 |
+| 一份已经排好的提纲 | 选「沿用大纲」，逐章调整时间、过渡和待核查的问题。 |
+| 一篇写完却读不顺的稿子 | 选「审旧稿或选段」，圈出几句看批注，预览后再采纳修改。 |
+
+## 🎬 产品预览
+
+**同一个问题，四种开场。** 这次选「案例追踪」，从操场上的月亮讲起，最后邀请观众亲自观察。
+
+![同一选题的案例追踪、互动实验、数据对比和实操演示四种讲法](assets/screens/angles.png)
+
+| 01 · 给一分钟视频安排三章 | 02 · 逐章核对资料与适用条件 |
+| :---: | :---: |
+| [![章节时间与待核查问题](assets/screens/outline.png)](assets/screens/outline.png) | [![调研资料与原文入口](assets/screens/sources.png)](assets/screens/sources.png) |
+| **03 · 对照原句看独立审稿意见** | **04 · 一份文案预览三种封面** |
+| [![独立审稿指出第五句的问题并给出改法](assets/screens/comments.png)](assets/screens/comments.png) | [![横版、竖版和标准封面预览](assets/screens/cover.png)](assets/screens/cover.png) |
+
+[新建创作](assets/screens/home.png) · [设定受众与时长](assets/screens/brief.png) · [查看逐字稿与出处](assets/screens/review.png) · [打包下载](assets/screens/export.png)
+
+以上截图来自实际工作台，使用离线演示稿和模拟来源。点击小图可查看原图。
+
+## 🚀 快速开始
+
+**1. 下载项目并安装依赖**
+
+本机启动脚本面向 macOS。准备好 Git、Python 3.12、uv、Node.js 24 和 npm，用有仓库访问权限的账号执行以下命令。
 
 ```bash
+git clone https://github.com/BrianWu-Xiaobu/science-video-studio.git
+cd science-video-studio
+(cd backend && uv venv --python python3.12 && uv pip install -r requirements.txt)
+(cd frontend && npm ci && npm run build)
 bash scripts/start.sh
 ```
 
-网页和后端仅监听本机的 3000 和 8000 端口。每个数据库只运行一个后端进程。云端内测采用下方独立部署配置。
+打开 [本机工作台](http://127.0.0.1:3000)，保持终端运行。按 Ctrl+C 停止服务。下次可直接双击「启动科普编导.command」。
 
-## 腾讯云邀请内测
+**2. 连接个人 API Key**
 
-- 使用现有 HTTPS 站点的 `/science/` 路径。用户填写邀请码和个人密钥。共享邀请码只限制内测范围，不区分用户。与同一域名的其他站点共享浏览器源，扩大开放范围前建议配置独立域名和用户认证。
-- 在已装好前端依赖的构建机运行 `bash scripts/tencent/package.sh <公网IP>`。脚本为 x86_64 Linux 与 Python 3.11 打包，在本机 `data/cloud/邀请码.txt` 生成或复用邀请码，发布包中仅含校验值。保持该文件私密。
-- 仅限首次部署。在已配置对应 IP 证书、Nginx 及 systemd 的服务器上解包，运行 `bash install.sh <现有HTTPS站点配置文件路径>`。脚本检查默认 443 监听规则、备份原配置并添加路径。保留解包目录里的 `previous-vhost`。更新已有服务时不可直接重复安装。
-- 通过 `systemctl status science-video-studio` 检查服务。后端只监听 `127.0.0.1:8317`，运行数据在 `/var/lib/science-video-studio`。停服时备份该目录的数据库和工作区凭据。
+默认使用 [DeepSeek](https://platform.deepseek.com/api_keys)，也可以选 [OpenAI](https://platform.openai.com/api-keys)。验证连接时只查询模型访问权限。创作和检索由所选账户付费，工作台不会自动切换服务商。云端内测还需要邀请码。
 
-## 首次安装或代码更新
+**3. 试做第一期**
 
-要求 Python 3.12、uv、Node.js 24、npm。使用项目内的虚拟环境和锁定依赖。前端改动后重新构建再启动。安装不需要提供 API 密钥。
+把下面这段话粘贴到创作框，点「开始策划」。
 
-```bash
-cd backend
-uv venv --python python3.12
-uv pip install -r requirements.txt
-cd ../frontend
-npm ci
-npm run build
-cd ..
-bash scripts/start.sh
+```text
+白天为什么也能看见月亮？我想做一期给中学生看的 60 秒科普视频，发在 B 站。
+从放学路上的一次观察讲起，结尾给大家一个自己能验证的方法。
 ```
 
-## 离线验证
+确认受众和时长，选一种讲法。检查每章要回答的问题，点「确认结构，开始调研」。看过来源后，点「确认资料，写逐字稿」。只想记下选题时，点「仅保存」就能留下项目，不调用模型。
 
-```bash
-(cd backend && .venv/bin/python -m pytest -q)
-(cd frontend && npm test -- --run && npm run lint && npx tsc --noEmit && npm run build)
-```
+## 🧭 三个 Agent 的分工
 
-浏览器回归使用独立的临时数据库和模拟密钥。启动前端后，在另一个终端执行 `backend/.venv/bin/python scripts/qa-server.py`，再在项目目录执行以下命令。浏览器请求会转到 8140 端口的测试服务。
+三个角色在同一项目里接力，各自只读取当前任务需要的材料。创作者在页面上做选择，无需在三个对话窗口之间复制稿件。
 
-```bash
-QA_PORT=3000 node scripts/qa-keys.cjs
-QA_PORT=3000 node scripts/qa-ui.cjs
-```
+| 角色 | 负责什么 | 你来决定什么 |
+| --- | --- | --- |
+| 内容编导 | 拆参考片的讲法，给出选题角度、章节时长和过渡。依据确认的材料写口播、画面建议和候选标题。 | 选视角、调结构，决定成片想让观众记住什么。 |
+| 资料核查员 | 根据章节问题检索公开网页，核对原文摘录，标出证据支持的说法和适用条件。 | 打开出处，选择本期使用的结论，必要时补查。 |
+| 独立审稿人 | 逐句检查论证跳跃、节奏和引用，说明问题、影响与改法。需要查证的句子交回核查员。 | 审全文或选段，锁定要保留的句子，预览后决定是否采纳。 |
 
-真实模型测试可能产生费用。仅在明确授权后使用隔离环境与专用测试密钥。报告问题时不要附带密钥、会话凭证、迁移码或私密稿件。
+## 🔍 怎么判断一句话能不能用
+
+比如稿子写着「每天下午四点都能看见月亮」，资料却只说「有时白天能看见月亮」。即使链接能打开，这条证据也撑不起「每天四点」。
+
+- **写稿前**，点「查看摘录」核对原话。找不到可用依据时，先补充资料或调整问题。
+- **写稿后**，对照句旁的出处看数字、条件和因果关系。对有疑问的句子单独发起联网复核。
+- **改稿时**，先看修改预览，再决定是否采纳。独立审稿保留原文，发布前由创作者做最后核对。
+
+## 📦 下载成品
+
+确认稿件后，可以分别修改发布标题和封面文字，换底图、调排版。勾选需要的文件单独下载，或一次打包成 ZIP。
+
+| 文件 | 用途 |
+| --- | --- |
+| 纯口播逐字稿 `TXT` | 放进提词器，直接试读。 |
+| 带引用稿与来源清单 `Markdown` | 保留引用编号、来源和待复核标记，方便回查。 |
+| 分镜脚本 `XLSX` | 按句查看预计时间、画面建议、转场和来源编号。 |
+| 三张封面 `PNG` | 横版 1920 × 1080、竖版 1080 × 1920、标准 1440 × 1080。 |
+
+## ❓ 常见问题
+
+**可以直接给视频吗？**
+
+可以导入带可提取文本字幕轨的 MP4 / MOV，最大 256 MB。浏览器在本机提取字幕，视频和音频留在本机。有时间标记时可选「跟随参考片」，也能自定义秒数。只有声音或字幕已压进画面时，请改用 SRT、VTT 或文字稿。
+
+**本地运行时，哪些内容会发出去？**
+
+开始创作后，当前任务所需的稿件内容会发给所选模型服务，资料核查会检索公开网页。连接凭证有时效，共用电脑上请在「API Key 设置」中主动断开。
+
+**换了密钥，原项目去哪了？**
+
+工作区按服务商与密钥区分，本机和云端分别保存。用原密钥连接原环境可以找回项目。轮换密钥前请先导出成果。旧版迁移和备份见[运行手册](docs/operations.md#密钥和项目归属)。
+
+**能直接生成和发布视频吗？**
+
+当前交付到稿件、分镜和封面。封面由模板或自选底图排版生成，拍摄、剪辑和发布由创作者完成。
+
+## 📁 项目结构
+
+| 目录 | 内容 |
+| --- | --- |
+| [frontend/](frontend/) | Next.js 工作台、字幕提取、封面排版和文件导出 |
+| [backend/app/](backend/app/) | FastAPI 服务、[角色与任务定义](backend/app/agents.py)、[创作流程](backend/app/workflow.py)和[来源核对](backend/app/sources.py) |
+| [scripts/](scripts/) | 本机启动、浏览器回归和腾讯云内测部署脚本 |
+| [docs/](docs/) | [安装、备份、部署与测试](docs/operations.md) · [早期产品文档](docs/PRD/) · [历史测试记录](QA-REPORT.md) |
+| [design/](design/) | [早期桌面原型](design/科普编导-V2-桌面原型.html)与[页面交互说明](design/科普编导-页面设计交接-V2.md) |
+
+## 📄 项目来源
+
+科普编导从 [idea-to-launch-kit](https://github.com/hubooooooo/idea-to-launch-kit) 的产品目录独立整理，保留[上游工具包许可](TOOLKIT-LICENSE)。
