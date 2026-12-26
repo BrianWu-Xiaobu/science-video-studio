@@ -57,18 +57,23 @@ def fixture(task, payload, metrics):
                 {
                     "question_id": q["id"],
                     "claim": q["question"],
-                    "safe_claim": "限定说法",
+                    "safe_claim": "换源示例"
+                    if "自动换源" in q["question"]
+                    else "限定说法",
                     "boundary": "在假设成立时",
                     "status": "与原文冲突" if "错误" in q["question"] else "支持",
                     "sources": [
                         {
-                            "url": "https://example.org/demo",
+                            "url": "https://example.org/alternate"
+                            if q.get("avoid_urls")
+                            else "https://example.org/demo",
                             "title": "实验原文",
                             "publisher": "示例",
                             "date": "未标注",
                             "locator": "第三段",
                             "quote": "故意匹配失败的引文"
                             if "不可读" in q["question"]
+                            or ("自动换源" in q["question"] and not q.get("avoid_urls"))
                             else "A matched quote in document",
                         }
                     ],
@@ -95,9 +100,15 @@ def fixture(task, payload, metrics):
             "lines": [
                 {
                     "chapter": i,
-                    "text": f"这是第{i}章。",
-                    "refs": [payload["evidence"][0]["id"]],
-                    "kind": "事实",
+                    "text": "换源示例。"
+                    if i == 1
+                    and payload["evidence"]
+                    and payload["evidence"][0]["safe_claim"] == "换源示例"
+                    else f"这是第{i}章。",
+                    "refs": [payload["evidence"][0]["id"]]
+                    if payload["evidence"]
+                    else [],
+                    "kind": "事实" if payload["evidence"] else "串联",
                     "visual": f"画面 {i}",
                 }
                 for i in payload["write_chapters"]
@@ -114,7 +125,7 @@ def fixture(task, payload, metrics):
                     "issue": "需限定",
                     "impact": "含糊",
                     "suggestion": "更具体",
-                    "recheck": True,
+                    "recheck": not payload["outline"] or l["text"] == "换源示例。",
                 }
                 for l in payload["lines"]
                 if l["text"].strip()

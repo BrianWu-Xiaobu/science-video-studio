@@ -104,7 +104,13 @@ def bind(app):
                     id=e.id,
                     updated=e.updated,
                     stage=e.state["stage"],
-                    title=("长稿副本 · " if e.state.get("recoveredFrom") else "")
+                    title=(
+                        "补查副本 · "
+                        if e.state.get("researchFrom")
+                        else "长稿副本 · "
+                        if e.state.get("recoveredFrom")
+                        else ""
+                    )
                     + (e.state["brief"]["title"] or e.state["text"][:50]),
                     recoveredFrom=e.state.get("recoveredFrom"),
                     job=e.job,
@@ -162,7 +168,8 @@ def bind(app):
                 raise HTTPException(422, "请检查本次选择。") from None
             if job:
                 if data.get("consent") is not True or (
-                    job in ("check", "recheck") and data.get("web") is not True
+                    job in ("check", "recheck", "supplement", "audit")
+                    and data.get("web") is not True
                 ):
                     raise HTTPException(403, "请确认本次模型调用或公开检索。")
                 if db.scalar(select(Episode.id).where(Episode.job != "").limit(1)):

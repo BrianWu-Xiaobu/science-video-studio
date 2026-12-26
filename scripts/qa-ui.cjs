@@ -252,13 +252,53 @@ async function main() {
         await chapter(i);
         await question.fill("");
       }
-      assert.ok(await btn("确认结构，开始调研").isDisabled());
+      assert.ok(await btn("确认结构，继续").isEnabled());
       await question.fill("错误结论\n不可读");
       await research();
-      await p.getByText(/写稿至少需要一项资料/).waitFor();
+      await p.getByText(/已暂停写稿/).waitFor();
+      assert.equal(await p.locator(".resultRow").count(), 0);
+      assert.equal((await state()).runs.at(-1).task, "supplement");
+      assert.equal(await p.getByText(/需核对|核对引文|资料支持/).count(), 0);
       assert.ok(await btn("确认资料，写逐字稿").isDisabled());
       await click("上一步");
       await get("章节大纲").waitFor();
+    });
+    await testcase("narrative", async () => {
+      await outline();
+      await click("编辑");
+      for (let i = 1; i <= 3; i++) {
+        await chapter(i);
+        await question.fill("");
+      }
+      await submit("确认结构，继续");
+      await p.getByText(/已跳过联网检索/).waitFor();
+      assert.equal(
+        (await state()).runs.filter((r) => r.task === "check").length,
+        0,
+      );
+      await writing();
+      assert.equal((await state()).lines.length, 3);
+      assert.equal(await p.locator(".tag").count(), 0);
+    });
+    await testcase("replaceSource", async () => {
+      await outline();
+      await click("编辑");
+      await chapter(1);
+      await question.fill("自动换源");
+      await research();
+      const result = await state();
+      assert.equal(result.runs.at(-1).replaced, 1);
+      assert.equal(
+        result.findings[0].sources[0].url,
+        "https://example.org/alternate",
+      );
+      assert.equal(await p.locator(".resultRow input:checked").count(), 3);
+      await p.getByText(/3 条结论 · 2 份原文/).waitFor();
+      await writing();
+      const draft = await state();
+      assert.equal(draft.auditResult.linked, 1);
+      assert.equal(draft.lines[0].refs[0], 4);
+      assert.equal(await p.locator(".sentence .bad").count(), 0);
     });
     await testcase("outline", async () => {
       await home("故事的开头");
@@ -315,7 +355,7 @@ async function main() {
       await adopt.uncheck();
       assert.ok(await btn("确认资料，写逐字稿").isDisabled());
       await adopt.check();
-      await click("核对引文");
+      await click("查看摘录");
       await p.locator("dialog .source").waitFor();
       await close();
       await click("最终大纲");

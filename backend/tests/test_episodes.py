@@ -140,7 +140,9 @@ def test_no_matching_page(studio, monkeypatch):
     s = evidence(act)
     assert s["findings"][0]["status"] == "未能核实"
     act("write", 422, ids=[1], **PLAN)
-    assert len(calls) == 2
+    assert [task for task, _ in calls] == ["plan", "check", "check"]
+    assert calls[-1][1][0]["avoid_urls"] == ["https://example.org"]
+    assert not s["findings"][0]["adopt"]
 
 
 def test_review_failure_preserves_text(studio):
@@ -400,7 +402,8 @@ def test_recheck_invalidates_old_support_even_after_revert(studio):
     answers["review"] = dict(
         summary="待复核", comments=[dict(REVIEW["comments"][0], recheck=True)]
     )
-    draft(act)
+    evidence(act)
+    act("write", ids=[1], web=False, **PLAN)
     act("recheck", ids=[1])
     s = act("cite", id=2)
     assert not s["review"]["comments"][0]["recheck"]
@@ -561,3 +564,146 @@ def test_v6_direction_reaches_the_director(studio):
     assert len(calls) == 1
     assert calls[0][1]["angle"] == b["angle"]
     assert calls[0][1]["platform"] == b["platform"]
+
+
+def test_replaces_only_unusable_evidence_and_preserves_ids(studio, monkeypatch):
+    act, _, _, calls, answers = studio
+    bad = dict(
+        FINDING["sources"][0], url="https://bad.example", quote="wrong quote here"
+    )
+    chapters = [dict(CH, questions=["需要补查", "已找到"])]
+    answers["check"] = dict(
+        findings=[
+            dict(FINDING, sources=[FINDING["sources"][0], bad]),
+            dict(FINDING, question_id=2),
+        ]
+    )
+    original = workflow.ask
+
+    def answer(task, payload, metrics):
+        if metrics["task"] == "supplement":
+            assert [q["question"] for q in payload] == ["需要补查"]
+            assert payload[0]["avoid_urls"] == [
+                "https://example.org",
+                "https://bad.example",
+            ]
+            return dict(
+                findings=[
+                    dict(
+                        FINDING,
+                        safe_claim="补查后的结论",
+                        sources=[
+                            dict(FINDING["sources"][0], url="https://alternate.example")
+                        ],
+                    )
+                ]
+            )
+        return original(task, payload, metrics)
+
+    monkeypatch.setattr(workflow, "ask", answer)
+    act("plan", mode="create", brief=BRIEF)
+    s = act("check", chapters=chapters)
+    assert [r["task"] for r in s["runs"]] == ["plan", "check", "supplement"]
+    assert [f["id"] for f in s["findings"]] == [1, 2]
+    assert all(f["adopt"] for f in s["findings"])
+    assert s["findings"][0]["safe_claim"] == "补查后的结论"
+    assert s["findings"][1]["question"] == "已找到"
+    assert not s["lines"] and s["stage"] == "evidence"
+
+
+def test_no_forced_lookup_for_pure_narration(studio):
+    act, _, _, calls, answers = studio
+    chapters = [dict(CH, questions=[])]
+    answers["write"] = dict(lines=[SCRIPT["lines"][1]])
+    answers["review"] = dict(summary="通过", comments=[])
+    act("plan", mode="create", brief=BRIEF)
+    s = act("check", chapters=chapters, consent=False, web=False)
+    assert s["stage"] == "evidence" and not s["findings"]
+    s = act("write", ids=[], chapters=chapters)
+    assert s["stage"] == "draft" and not s["lines"][0]["refs"]
+    assert [task for task, _ in calls] == ["plan", "write", "review"]
+
+
+def test_unsupported_fact_removed_and_other_notes_stay_aligned(studio):
+    act, _, _, calls, answers = studio
+    evidence(act)
+    note = REVIEW["comments"][0]
+    answers["review"] = dict(
+        summary="问题",
+        comments=[dict(note, recheck=True), dict(note, line=2, quote="第二句")],
+    )
+    answers["check"] = dict(findings=[dict(FINDING, sources=[])])
+    s = act("write", ids=[1], **PLAN)
+    assert s["lines"] == [SCRIPT["lines"][1]]
+    assert s["history"][0]["lines"] == SCRIPT["lines"]
+    assert s["review"]["comments"][0]["line"] == 1
+    assert s["auditResult"] == dict(linked=0, removed=1)
+    assert calls[-1][1][0]["question"] == "第一句话。"
+    assert calls[-1][1][0]["exact_line"] is True
+
+
+def test_reviewed_fact_gets_citation_without_author_review(studio):
+    act, _, _, calls, answers = studio
+    answers["review"] = dict(
+        summary="待查", comments=[dict(REVIEW["comments"][0], recheck=True)]
+    )
+    s = draft(act)
+    assert s["lines"][0]["refs"] == [2] and not s["lines"][1]["refs"]
+    assert s["findings"][1]["line"] == 1 and s["findings"][1]["adopt"]
+    assert not s["review"]["comments"] and s["auditResult"]["linked"] == 1
+    assert [task for task, _ in calls] == ["plan", "check", "write", "review", "check"]
+
+
+def test_no_paid_retry_on_failure_or_forged_adoption(studio, monkeypatch):
+    act, _, _, calls, answers = studio
+    answers["check"] = dict(findings=[dict(FINDING, status="部分支持")])
+    original = workflow.ask
+
+    def answer(task, payload, metrics):
+        if metrics["task"] == "supplement":
+            raise ModelFailure("额度不足")
+        return original(task, payload, metrics)
+
+    monkeypatch.setattr(workflow, "ask", answer)
+    s = evidence(act)
+    assert s["stage"] == "evidence" and s["error"] == "额度不足"
+    assert len(s["runs"]) == 3 and not s["findings"][0]["adopt"]
+    act("write", 422, ids=[1], **PLAN)
+    act("supplement", 403, web=False)
+
+
+def test_audit_interruption_only_resumes_verification(studio):
+    act, _, _, calls, answers = studio
+    evidence(act)
+    answers["review"] = dict(
+        summary="核实", comments=[dict(REVIEW["comments"][0], recheck=True)]
+    )
+    backup = answers["check"]
+    answers["check"] = ModelFailure("额度不足")
+    s = act("write", ids=[1], **PLAN)
+    assert s["auditLines"] == [1] and s["error"] == "额度不足"
+    assert s["lines"] == SCRIPT["lines"]
+    act("package", 422)
+    act("audit", 403, web=False)
+    answers["check"] = backup
+    resumed = act("audit")
+    assert "auditLines" not in resumed and resumed["auditResult"]["linked"] == 1
+    assert [task for task, _ in calls] == [
+        "plan",
+        "check",
+        "write",
+        "review",
+        "check",
+        "check",
+    ]
+
+
+def test_new_draft_fact_is_checked_even_when_reviewer_misses_it(studio):
+    act, _, _, calls, answers = studio
+    answers["write"] = deepcopy(SCRIPT)
+    answers["write"]["lines"][0]["refs"] = []
+    answers["review"] = dict(summary="通过", comments=[])
+    s = draft(act)
+    assert s["lines"][0]["refs"] == [2]
+    assert calls[-1] == ("check", [dict(id=1, question="第一句话。", exact_line=True)])
+    assert not s["lines"][1]["refs"]

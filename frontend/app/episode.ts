@@ -27,6 +27,7 @@ export type Finding = {
   safe_claim: string;
   adopt: boolean;
   derived?: boolean;
+  supplemented?: boolean;
   stale?: boolean;
   checked: string;
   sources: {
@@ -49,6 +50,7 @@ export type Sentence = {
 };
 export type Recent = {
   recoveredFrom?: string;
+  researchFrom?: string;
   id: string;
   updated: number;
   stage: string;
@@ -104,6 +106,8 @@ export type Episode = Recent & {
       checkedBy?: number;
     }[];
   };
+  auditLines?: number[];
+  auditResult?: { linked: number; removed: number };
   reviewScope?: number[];
   ignored: number[];
   preview: { line: number; text: string }[];
@@ -125,6 +129,8 @@ export const jobs: Record<string, string> = {
   plan: "内容编导 · 拟定结构",
   reference: "内容编导 · 拆解讲法",
   check: "资料核查 · 检索与核对原文",
+  supplement: "资料核查 · 正在换来源补查",
+  audit: "资料核查 · 正在核实稿中的事实",
   refine: "内容编导 · 按资料调整结构",
   write: "内容编导 · 撰写逐字稿",
   review: "独立审稿 · 逐句检查",
@@ -141,6 +147,16 @@ export function download(name: string, url: string) {
   link.href = url;
   link.download = name.replace(/[\\/:*?"<>|]/g, "_");
   link.click();
+}
+export function usable(f: Finding) {
+  return (
+    f.status === "支持" &&
+    !f.stale &&
+    !f.derived &&
+    !!f.safe_claim.trim() &&
+    !!f.sources.length &&
+    f.sources.every((a) => a.verified)
+  );
 }
 export function reviewFlags(s: Episode) {
   return new Set(

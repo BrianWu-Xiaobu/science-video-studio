@@ -6,6 +6,7 @@ import {
   manuscript,
   toggle,
   reviewFlags,
+  usable,
   type Finding,
   download,
 } from "./episode";
@@ -97,6 +98,17 @@ export default function Draft({
       >
         直接在正文里修改，点击右侧出处核对原文。复制时只保留口播文字。
       </Title>
+      {s.auditResult && (
+        <p className="auditSummary">
+          核查员已为 {s.auditResult.linked} 句补上出处。
+          {s.auditResult.removed > 0 && (
+            <>
+              另有 {s.auditResult.removed}{" "}
+              句缺少可靠依据，已移出正文，初稿保留在历史版本中。
+            </>
+          )}
+        </p>
+      )}
       {s.error && last?.task === "review" && (
         <button onClick={() => act("review", { ids: [] })}>只重试审稿</button>
       )}
@@ -422,7 +434,7 @@ export default function Draft({
                 {f.adopt && <small>已关联至第 {f.line} 句</small>}
                 {!f.stale &&
                   !f.adopt &&
-                  f.status === "支持" &&
+                  usable(f) &&
                   f.question === s.lines[f.line! - 1].text && (
                     <button onClick={() => act("cite", { id: f.id })}>
                       关联到这一句

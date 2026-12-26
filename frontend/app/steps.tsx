@@ -5,6 +5,7 @@ import {
   type Finding,
   toggle,
   writeInterrupted,
+  usable,
 } from "./episode";
 import { useTabValue } from "./tabDraft";
 import { Evidence } from "./evidence";
@@ -556,12 +557,17 @@ export function Structure({
   hasCopy,
 }: StepProps & { final: boolean; hasCopy: boolean }) {
   const key = s.id + "-" + s.rev;
-  const fs = s.findings.filter((f) => !f.line);
+  const facts = s.findings.filter((f) => !f.line);
+  const fs = facts.filter(usable);
+  const omitted = facts.filter((f) => !usable(f));
+  const needsSources =
+    facts.length > 0 || (!!s.queries?.length && s.stage === "evidence");
   const [chapters, set] = useTabValue(key + "/chapters", s.chapters),
-    [ids, pick] = useTabValue(
-      key + "/ids",
+    [picked, pick] = useTabValue(
+      key + "/inclusions",
       fs.filter((f) => f.adopt).map((f) => f.id),
     );
+  const ids = picked.filter((id) => fs.some((f) => f.id === id));
   const [index, focus] = useState(0),
     [edit, editing] = useState(false),
     [panel, open] = useState(""),
@@ -578,13 +584,7 @@ export function Structure({
       .map((q) => ({ chapter: n + 1, question: q.trim() })),
   );
   const reusable = qs.filter((q) =>
-    fs.some(
-      (f) =>
-        f.chapter === q.chapter &&
-        f.question === q.question &&
-        f.status !== "未能核实" &&
-        f.sources.some((a) => a.verified),
-    ),
+    fs.some((f) => f.chapter === q.chapter && f.question === q.question),
   ).length;
   const same = JSON.stringify(chapters) === JSON.stringify(s.chapters),
     changed = !same || fs.some((f) => ids.includes(f.id) !== f.adopt);
@@ -603,7 +603,7 @@ export function Structure({
     fs.flatMap((f) => f.sources.filter((a) => a.verified).map((a) => a.url)),
   );
   const canContinue = s.stage === "draft" && !changed;
-  const ready = valid && (final ? !!ids.length : count > 0 && count <= 12);
+  const ready = valid && (final ? !needsSources || !!ids.length : count <= 12);
   function change(v: Partial<Chapter>) {
     set(chapters.map((ch, n) => (n === i ? { ...ch, ...v } : ch)));
   }
@@ -649,11 +649,13 @@ export function Structure({
         : hasCopy && !changed
           ? "重新写稿并审稿"
           : "确认资料，写逐字稿"
-    : reusable
-      ? reusable === count
-        ? "沿用资料，不调用模型"
-        : "只核查变动和未核实项"
-      : "确认结构，开始调研";
+    : !count
+      ? "确认结构，继续"
+      : reusable
+        ? reusable === count
+          ? "沿用资料，不调用模型"
+          : "只核查变动和未核实项"
+        : "确认结构，开始调研";
   const inspector = (
     <section className="paper inspector">
       <div className="bar">
@@ -700,7 +702,7 @@ export function Structure({
           {!final && (
             <>
               <label>
-                公开核查问题 · 每行一个
+                公开核查问题 · 只填需要依据的事实，每行一个
                 <textarea
                   rows={3}
                   value={c.questions.join("\n")}
@@ -753,12 +755,12 @@ export function Structure({
           </div>
           <div className="questions">
             <small>
-              <Icon name="FileSearch" /> 待查问题
+              <Icon name="FileSearch" /> 将由资料核查员查证
             </small>
             {c.questions.filter(Boolean).map((q, j) => (
               <p key={j}>{q}</p>
             ))}
-            {!c.questions.some(Boolean) && <p>本章暂无核查问题</p>}
+            {!c.questions.some(Boolean) && <p>本章没有需要单独查证的结论</p>}
           </div>
         </>
       )}
@@ -874,35 +876,48 @@ export function Structure({
       {final ? (
         <>
           <Title
-            name="核对调研资料"
+            name="调研资料"
             actions={
               <button onClick={() => open("补充资料")}>＋ 补充资料</button>
             }
           >
-            {chapters.length} 章 · {refs.size} 份资料 · {fs.length}{" "}
-            处引用　勾选要写进稿子的内容，点击右侧按钮可读原文。
+            {fs.length ? (
+              <>
+                {" "}
+                {fs.length} 条结论 · {refs.size}{" "}
+                份原文　已自动选用有依据的结论。可查看出处，或取消本期不想讲的内容。
+              </>
+            ) : !needsSources ? (
+              "这期没有需要引用的外部事实，已跳过联网检索。"
+            ) : (
+              "暂时没有可以直接写进稿子的事实依据。"
+            )}
           </Title>
-          {!ids.length && (
-            <p className="bad">
-              写稿至少需要一项资料。若没有可选项，请返回调整问题再核查。
+          {!needsSources && (
+            <section className="paper">
+              <h2>按结构写稿</h2>
+              <p>
+                提问、转场和个人观点可直接写。审稿时若发现新增的事实，会再查找依据。
+              </p>
+            </section>
+          )}
+          {!fs.length && needsSources && !s.job && (
+            <p>
+              已暂停写稿，避免编造案例或数据。可以让核查员换来源补查，或调整内容结构。
             </p>
+          )}
+          {fs.length > 0 && !ids.length && (
+            <p>选择至少一条想讲的结论即可继续。</p>
           )}
           <div className="research">
             {chapters.map((ch, j) => {
               const matches = fs.filter((f) => f.chapter === j + 1);
+              if (!matches.length) return null;
               return (
                 <section className="paper" key={j}>
                   <div className="chapterTop">
                     <small>{num(j + 1)}</small>
                     <h2>{ch.title}</h2>
-                    <span>{ch.content}</span>
-                    <b className="badge">
-                      {!matches.length
-                        ? "无需引用"
-                        : matches.every((f) => f.status === "支持")
-                          ? "资料支持"
-                          : "需核对"}
-                    </b>
                   </div>
                   {matches.map((f) => {
                     const links = f.sources.filter((a) => a.verified),
@@ -913,28 +928,21 @@ export function Structure({
                           <input
                             type="checkbox"
                             checked={ids.includes(f.id)}
-                            disabled={
-                              !a ||
-                              !f.safe_claim ||
-                              !["支持", "部分支持"].includes(f.status)
-                            }
+                            aria-label={"写入稿件 · " + f.safe_claim}
                             onChange={() => pick(toggle(ids, f.id))}
                           />
                           <span>
-                            {f.question}
-                            <small>
-                              {a ? [a.publisher, a.date].join(" · ") : f.status}
-                            </small>
+                            {f.safe_claim}
+                            <small>{a.title}</small>
                           </span>
                         </label>
                         <button
                           className="ghost abstract"
                           onClick={() => see(f)}
                         >
-                          {f.safe_claim || f.claim}
+                          {f.boundary || f.question}
                           <small>
-                            {f.status !== "支持" && f.status + " · "}
-                            {f.boundary}
+                            {[a.publisher, a.date].filter(Boolean).join(" · ")}
                           </small>
                         </button>
                         <div>
@@ -953,7 +961,7 @@ export function Structure({
                             className="ghost detail"
                             onClick={() => see(f)}
                           >
-                            核对引文
+                            查看摘录
                             {links.length > 1 ? " · " + links.length : ""}
                           </button>
                         </div>
@@ -964,6 +972,23 @@ export function Structure({
               );
             })}
           </div>
+          {omitted.length > 0 && !s.job && (
+            <div className="paper exclusions">
+              <details>
+                <summary>
+                  {omitted.length} 项缺少可靠依据，已从写稿资料中排除
+                </summary>
+                {omitted.map((f) => (
+                  <p key={f.id}>
+                    第 {f.chapter} 章 · {f.question}
+                  </p>
+                ))}
+              </details>
+              {s.stage === "evidence" && !w && !changed && (
+                <button onClick={() => act("supplement")}>换来源补查</button>
+              )}
+            </div>
+          )}
           {source && (
             <Modal name="证据与引用边界" close={() => see(null)}>
               <Evidence f={source} />
@@ -971,9 +996,7 @@ export function Structure({
           )}
           {panel === "补充资料" && (
             <Modal name={panel} close={() => open("")}>
-              <p>
-                选择对应章节，补充要核查的公开问题。返回结构确认后，仅检索新增和未核实的问题。
-              </p>
+              <p>如有额外想讲的事实，选好章节，核查员会为它查找依据。</p>
               <select value={i} onChange={(e) => focus(+e.target.value)}>
                 {chapters.map((ch, j) => (
                   <option value={j} key={j}>
@@ -1050,17 +1073,16 @@ export function Structure({
         {!valid
           ? "请补齐每章标题、内容与秒数。"
           : final
-            ? "已选 " +
-              ids.length +
-              " 条资料，" +
-              (canContinue
-                ? "可以直接返回原稿。"
-                : "确认后按章节写稿并独立审稿。")
+            ? canContinue
+              ? "可以直接返回原稿。"
+              : "确认后写稿并独立审稿，仅为新增或存疑的事实联网补证。"
             : !ready
-              ? "请保留 1 到 12 个公开核查问题。"
-              : reusable
-                ? "将沿用 " + reusable + " 条核查记录。"
-                : "将用章节与待查问题检索公开资料，原始文件留在本机。"}
+              ? "每期最多核查 12 个事实。"
+              : !count
+                ? "没有需要引用的结论，将跳过检索。"
+                : reusable
+                  ? "将沿用 " + reusable + " 条核查记录。"
+                  : "只检索关键事实，找不到依据时自动换来源。原始文件留在本机。"}
         {final && (
           <button className="ghost" onClick={() => open("最终大纲")}>
             最终大纲

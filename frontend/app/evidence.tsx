@@ -5,15 +5,15 @@ export function Evidence({ f }: { f: Finding }) {
     <div className="source" id={"source" + f.id}>
       <div className="bar">
         <b>源 {f.id}</b>
-        <span className={f.status === "支持" ? "good" : "bad"}>{f.status}</span>
-        {f.derived && <b>含推算，请核对条件</b>}
+        {f.line && f.status !== "支持" && <span>{f.status}</span>}
+        {f.derived && <b>含推算</b>}
         <small>
           {f.line ? "第 " + f.line + " 句" : "第 " + f.chapter + " 章"} · 核查于{" "}
           {f.checked}
         </small>
       </div>
       <strong>{f.question}</strong>
-      <p>{f.safe_claim || f.claim}</p>
+      {f.safe_claim && <p>{f.safe_claim}</p>}
       <small>证据边界 · {f.boundary}</small>
       {f.sources.map((a, i) => (
         <div className="citation" key={i}>

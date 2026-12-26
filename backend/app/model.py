@@ -142,6 +142,8 @@ def task_timeout(task, target=0):
         "review": 300,
         "check": 300,
         "recheck": 300,
+        "supplement": 300,
+        "audit": 300,
         "plan": 180,
         "refine": 180,
     }.get(task, 120)

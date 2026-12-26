@@ -68,11 +68,15 @@ function Progress({ s }: { s: Episode }) {
             ? "正在写第 " +
               s.writing.groups[s.writing.done].join("、") +
               " 章。每批完成后自动保存，全部写完再独立审稿。"
-            : checking
-              ? "正在核查 " +
-                s.queries?.length +
-                " 个问题。核查完成后，你可以先看原文，再决定是否写稿。"
-              : "可以离开本页，完成后自动保存。"}
+            : s.job === "supplement"
+              ? "保留已有依据，只为缺少依据的结论换来源。仍缺乏依据的内容会自动排除。"
+              : s.job === "audit"
+                ? "独立审稿发现了需要补证的表述。核查员正在查找能支持原句的资料。"
+                : checking
+                  ? "正在核查 " +
+                    s.queries?.length +
+                    " 个问题。核查完成后，你可以先看原文，再决定是否写稿。"
+                  : "可以离开本页，完成后自动保存。"}
         </small>
       </div>
     </div>
@@ -217,7 +221,14 @@ export default function Home() {
           action,
           ...data,
           consent: true,
-          web: ["check", "recheck"].includes(action),
+          web: [
+            "check",
+            "recheck",
+            "supplement",
+            "write",
+            "resume",
+            "audit",
+          ].includes(action),
         });
       if (!d) throw Error("未读取到项目，请重新打开。");
       clearDraft(key);
@@ -423,7 +434,7 @@ export default function Home() {
                 MOV。粘贴公开网页地址后可读取正文。视频和音频留在本机。
               </p>
               <p>
-                先确定平台、时长和受众，再选角度、调整结构。核对公开资料后才写稿，独立审稿的建议由你决定是否采纳。
+                先确定平台、时长和受众，再选角度、调整结构。核查员会为关键事实查找公开资料，确认后再写稿，独立审稿的建议由你决定是否采纳。
               </p>
               <h3>已经有稿子了？</h3>
               <p>
@@ -523,10 +534,12 @@ export default function Home() {
               </button>
             </div>
           )}
-          {s?.recoveredFrom && (
+          {(s?.recoveredFrom || s?.researchFrom) && (
             <div className="running">
-              长稿副本 · 原项目保持不变。
-              <button onClick={() => open(s.recoveredFrom!)}>查看原项目</button>
+              {s.researchFrom ? "补查副本" : "长稿副本"} · 原项目保持不变。
+              <button onClick={() => open(s.researchFrom || s.recoveredFrom!)}>
+                查看原项目
+              </button>
             </div>
           )}
           {error && (
@@ -549,7 +562,7 @@ export default function Home() {
           {!error && s?.error && !writeInterrupted(s) && (
             <div role="alert">
               {s.error}
-              {s.stage === "outline" && " 请在下方检查问题后重试核查。"}
+              {s.stage === "outline" && " 已保留结构，可以继续调研。"}
             </div>
           )}
           {s?.job && <Progress key={"progress-" + key} s={s} />}
@@ -566,6 +579,19 @@ export default function Home() {
                 final={at === 4}
                 hasCopy={!!recovered && writeInterrupted(s)}
               />
+            ) : s.auditLines?.length ? (
+              <section className="paper">
+                <h2>初稿已保存</h2>
+                <p>
+                  核查员只检查审稿发现的 {s.auditLines.length}{" "}
+                  处事实疑点。核实后会自动关联原文，缺少依据的句子会移出正文。
+                </p>
+                {!s.job && (
+                  <button className="primary" onClick={() => act("audit")}>
+                    继续补证
+                  </button>
+                )}
+              </section>
             ) : at === 5 ? (
               <Draft s={s} act={act} go={go} showCheck={checked === key} />
             ) : (

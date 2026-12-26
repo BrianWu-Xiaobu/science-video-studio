@@ -68,14 +68,17 @@ def snapshot(s, label):
 
 
 def chosen(s):
-    return [f for f in s["findings"] if f["adopt"]]
+    return [f for f in s["findings"] if f["adopt"] and valid(f)]
 
 
 def valid(f):
     return (
-        f["status"] in ("支持", "部分支持")
-        and f["safe_claim"]
-        and any(a["verified"] for a in f["sources"])
+        f["status"] == "支持"
+        and not f.get("derived")
+        and not f.get("stale")
+        and bool(f["safe_claim"].strip())
+        and bool(f["sources"])
+        and all(a["verified"] for a in f["sources"])
     )
 
 
@@ -213,6 +216,13 @@ def earlier_version(source, stage):
 def command(s, action, p):
     stage = s["stage"]
     s["error"] = ""
+    if s.get("auditLines"):
+        require(stage == "draft" and action == "audit", "补证尚未完成，已保留初稿。")
+        return "audit"
+    if action == "supplement":
+        require(stage == "evidence" and not s.get("writing"))
+        require(any(not valid(f) for f in s["findings"]))
+        return action
     if action == "resume":
         require(stage == "evidence" and s.get("writing") and s.get("final"))
         require(
@@ -220,6 +230,7 @@ def command(s, action, p):
             and [f["id"] for f in chosen(s)] == s["final"]["ids"],
             "大纲或资料已改变，请重新确认。",
         )
+        s["writing"]["web"] = p.get("web") is True
         return "write"
     if action == "store" and stage == "input":
         s["text"] = initial(p["text"])["text"]
@@ -329,17 +340,17 @@ def command(s, action, p):
                 return
             require(action == "check")
             qs = questions(s)
-            require(1 <= len(qs) <= 12, "请列出 1 到 12 个公开核查问题。")
+            require(len(qs) <= 12, "每期最多核查 12 个事实。")
             s.update(queries=qs, approved=deepcopy(s["chapters"]))
             s.pop("reuse", None)
+            if not qs:
+                apply_findings(s, "check", [])
+                return
             if p.get("reuse") is True and s["findings"]:
                 # Only reuse confirmed matches from this episode for an exact
                 # standalone question. Never reuse unverified or changed claims.
                 old = {
-                    (f["chapter"], f["question"]): f
-                    for f in s["findings"]
-                    if f["status"] != "未能核实"
-                    and any(a["verified"] for a in f["sources"])
+                    (f["chapter"], f["question"]): f for f in s["findings"] if valid(f)
                 }
                 s["reuse"] = [
                     deepcopy(old.get((q["chapter"], q["question"]))) for q in qs
@@ -363,17 +374,20 @@ def command(s, action, p):
             s.pop("final", None)
         if action == "save":
             return
-        require(chosen(s), "没有可采纳的资料，请调整问题后重查。")
+        require(chosen(s) or not s["queries"], "没有可靠依据，暂不写入事实。")
         if action == "refine":
             return action
+        s.pop("auditResult", None)
         s["final"] = final
         if not s.get("writing"):
             s["writing"] = dict(
                 groups=batches(s["chapters"], s["brief"]["speed"]), done=0, lines=[]
             )
+        s["writing"]["web"] = p.get("web") is True
         return action
     require(stage == "draft")
     if action == "review":
+        s.pop("autoAudit", None)
         s["scope"] = selection(s, p)
         return action
     if action == "lock":
@@ -510,7 +524,16 @@ def material(s, task):
             style=b["style"],
             outline=s["chapters"],
             lines=lines,
-            evidence=[f for f in bounds(s) if f["id"] in refs],
+            evidence=[
+                dict(
+                    id=f["id"],
+                    safe_claim=f["safe_claim"],
+                    boundary=f["boundary"],
+                    quotes=[a["quote"] for a in f["sources"] if a["verified"]],
+                )
+                for f in chosen(s)
+                if f["id"] in refs
+            ],
         )
     if task == "patch":
         notes = [s["review"]["comments"][i] for i in s["picks"]]
@@ -531,6 +554,13 @@ def material(s, task):
 
 
 def execute(s, task, metrics):
+    if task == "audit":
+        audit_draft(s, metrics)
+        return
+    if task == "supplement":
+        missing = [f for f in s["findings"] if not valid(f)]
+        replace_unusable(missing, metrics)
+        return
     payload = material(s, task)
     if task == "write":
         metrics.update(target=payload["target"], chapters=payload["write_chapters"])
@@ -559,6 +589,8 @@ def execute(s, task, metrics):
         s.update(stage="outline", findings=[])
     if task in ("check", "recheck"):
         apply_findings(s, task, r["findings"])
+        if task == "check" and any(not valid(f) for f in s["findings"]):
+            return "supplement"
     if task == "refine":
         require(
             len(r["chapters"]) == len(s["chapters"]), "返回章节缺失，已保留原大纲。"
@@ -578,7 +610,11 @@ def execute(s, task, metrics):
             require(
                 l["text"]
                 and set(l["refs"]) <= set(s["final"]["ids"])
-                and (l["kind"] != "事实" or l["refs"]),
+                and (
+                    l["kind"] not in ("事实", "推论")
+                    or l["refs"]
+                    or s["writing"].get("web")
+                ),
                 "发现无依据的事实或错误引用，已拦截本次写稿。",
             )
         w = s["writing"]
@@ -586,8 +622,21 @@ def execute(s, task, metrics):
         w["done"] += 1
         if w["done"] < len(w["groups"]):
             return "write"
-        require(any(l["refs"] for l in w["lines"]), "全文缺乏引用，已拦截。")
-        s.update(lines=w["lines"], stage="draft", scope=[])
+        missing = [
+            i
+            for i, line in enumerate(w["lines"], 1)
+            if line["kind"] in ("事实", "推论") and not line["refs"]
+        ]
+        require(not missing or w.get("web"), "新增事实缺少引用，已停止。")
+        if missing:
+            s["auditLines"] = missing
+        require(
+            missing or not s["final"]["ids"] or any(l["refs"] for l in w["lines"]),
+            "全文缺乏引用，已拦截。",
+        )
+        s.update(
+            lines=w["lines"], stage="draft", scope=[], autoAudit=w.get("web", False)
+        )
         s.pop("writing")
         snapshot(s, "初稿")
         return "review"
@@ -609,6 +658,14 @@ def execute(s, task, metrics):
                 r["comments"].extend(kept)
                 r["summary"] += " 其他句子的旧批注仍保留。"
         s.update(review=r, ignored=ignored, preview=[], reviewScope=s["scope"])
+        if s.pop("autoAudit", False):
+            ids = sorted(
+                set(s.get("auditLines", []))
+                | {note["line"] for note in r["comments"] if note["recheck"]}
+            )
+            if ids:
+                s["auditLines"] = ids
+                return "audit"
     if task == "patch":
         require(
             sorted(e["line"] for e in r["changes"])
@@ -619,6 +676,124 @@ def execute(s, task, metrics):
         s["preview"] = r["changes"]
     if task == "package":
         s["pack"] = r
+
+
+def audit_draft(s, metrics):
+    """Check only new draft assertions flagged by the independent reviewer.
+    Keep the original in history. Never rewrite an author edit or an imported draft.
+    """
+    ids = s.pop("auditLines")
+    s.pop("autoAudit", None)
+    if not s["review"]:
+        s["review"] = dict(summary="独立审稿中断，已保留初稿。", comments=[])
+    checks = []
+    for start in range(0, len(ids), 8):
+        group = ids[start : start + 8]
+        payload = [
+            dict(id=j, question=s["lines"][n - 1]["text"], exact_line=True)
+            for j, n in enumerate(group, 1)
+        ]
+        batch = ask("check", payload, metrics)["findings"]
+        require(
+            sorted(f["question_id"] for f in batch) == list(range(1, len(group) + 1)),
+            "补证结果不完整，已保留初稿。",
+        )
+        indexed = {f["question_id"]: f for f in verify(batch)}
+        for q, n in zip(payload, group):
+            f = indexed.get(q["id"])
+            if f:
+                f.update(
+                    question=q["question"], line=n, chapter=s["lines"][n - 1]["chapter"]
+                )
+                checks.append(f)
+    # The first search was for this exact sentence. A replacement must
+    # support the same assertion, not a weaker or different conclusion.
+    missing = [f for f in checks if not valid(f)]
+    for start in range(0, len(missing), 8):
+        replace_unusable(missing[start : start + 8], metrics, exact=True)
+    supported = {f["line"]: f for f in checks if valid(f)}
+    omitted = set(ids) - supported.keys()
+    index = {}
+    kept = []
+    for n, line in enumerate(s["lines"], 1):
+        if n in omitted:
+            continue
+        index[n] = len(kept) + 1
+        if n in supported:
+            f = supported[n]
+            f.update(id=len(s["findings"]) + 1, line=index[n], adopt=True)
+            s["findings"].append(f)
+            line.update(refs=[f["id"]], pending=False)
+        kept.append(line)
+    # At this point all notes belong to the first full review.
+    notes = []
+    for note in s["review"]["comments"]:
+        old = note["line"]
+        if old in omitted or note["recheck"]:
+            continue
+        note["line"] = index[old]
+        notes.append(note)
+    s["review"].update(comments=notes)
+    s["lines"] = kept
+    s["auditResult"] = dict(linked=len(supported), removed=len(omitted))
+    if (
+        not notes
+        and not omitted
+        and not s["review"]["summary"].startswith("独立审稿中断")
+    ):
+        s["review"]["summary"] = "已为审稿提出的事实疑点补充出处。"
+    if omitted:
+        s["review"]["summary"] = (
+            "没有充分依据的句子已移出正文。原始初稿保留在历史版本里。"
+        )
+    if not kept:
+        s["stage"] = "evidence"
+        s["review"] = None
+        s["error"] = "本次初稿的结论均缺少直接依据，已停止出稿。可补充资料后再写。"
+        return
+    snapshot(s, "核查后稿件")
+
+
+def source_key(url):
+    from urllib.parse import urlsplit
+
+    try:
+        u = urlsplit(url)
+    except ValueError:
+        return url
+    return (u.hostname or "").removeprefix("www."), u.path.rstrip("/"), u.query
+
+
+def replace_unusable(missing, metrics, *, exact=False):
+    """One bounded search for alternative originals, preserving stable citation IDs."""
+    if not missing:
+        return
+    metrics["questions"] = len(missing)
+    payload = [
+        dict(
+            id=i,
+            question=f["question"],
+            exact_line=exact,
+            avoid_urls=[a["url"] for a in f["sources"]],
+        )
+        for i, f in enumerate(missing, 1)
+    ]
+    response = ask("check", payload, metrics)["findings"]
+    if sorted(f["question_id"] for f in response) != list(range(1, len(payload) + 1)):
+        return
+    alternatives = {f["question_id"]: f for f in verify(response)}
+    replaced = 0
+    for query, prior in zip(payload, missing):
+        prior["supplemented"] = True
+        new = alternatives.get(query["id"])
+        if not new or not valid(new) or prior["status"] == "与原文冲突":
+            continue
+        old_urls = {source_key(url) for url in query["avoid_urls"]}
+        if any(source_key(a["url"]) in old_urls for a in new["sources"]):
+            continue
+        prior.update(new, question_id=prior["question_id"], adopt=True)
+        replaced += 1
+    metrics["replaced"] = replaced
 
 
 def pending_queries(s, task):
@@ -647,10 +822,12 @@ def apply_findings(s, task, fs):
     for i, q in enumerate(s["queries"]):
         f = (retained and retained[i]) or next(results)
         f.update(q, id=len(s["findings"]) + 1, question_id=i + 1)
+        if not valid(f):
+            f["adopt"] = False
         if task == "recheck":
             f["adopt"] = False
             line = s["lines"][q["line"] - 1]
-            if f["status"] != "支持":
+            if not valid(f):
                 invalidate_rechecks(s, q["line"])
                 if s["review"]:
                     for note in s["review"]["comments"]:
