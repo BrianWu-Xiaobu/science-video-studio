@@ -1622,3 +1622,123 @@ blockquote {
 .bundle input[type="checkbox"]:checked {
   background-image: url(/v6/Wrapper8.svg);
 }
+.keyGate {
+  position: relative;
+  isolation: isolate;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 94px 22px 60px;
+}
+.keyGate .brand {
+  position: absolute;
+  top: 26px;
+  left: 32px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.keyPane {
+  width: min(100%, 480px);
+  text-align: center;
+}
+.keyPane .hello {
+  margin: auto;
+}
+.keyPane h1 {
+  font-size: clamp(26px, 6vw, 34px);
+  letter-spacing: -0.7px;
+  margin: 20px 0 9px;
+}
+.keyPane > p {
+  color: var(--dim);
+  font-size: 15px;
+  margin: 0;
+}
+.keyForm.paper {
+  padding: clamp(18px, 5vw, 30px);
+  text-align: left;
+  margin: 30px 0 22px;
+}
+.keyForm .bar {
+  font-size: 15px;
+  font-weight: 600;
+}
+.keyForm a {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  color: #54585e;
+  font-weight: 400;
+}
+.keyInput {
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--edge);
+  border-radius: 9px;
+  overflow: hidden;
+  background: var(--soft);
+  padding: 0 8px 0 15px;
+  margin: 12px 0 0;
+  color: var(--dim);
+}
+.keyInput:focus-within {
+  background: white;
+  border-color: var(--ink);
+}
+.keyInput input:not([type="checkbox"]) {
+  background: none;
+  outline: none;
+  flex: 1;
+  color: var(--ink);
+  font-size: 16px;
+  padding: 12px 10px;
+}
+.keyForm .cost,
+.keyForm details,
+.keyForm p[role="alert"] {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--dim);
+  margin: 14px 0 0;
+}
+.keyForm p[role="alert"] {
+  color: #a13c20;
+}
+.keyForm summary {
+  cursor: pointer;
+}
+.keyForm .primary {
+  width: 100%;
+  gap: 10px;
+  margin-top: 23px;
+}
+.keyNote {
+  display: flex;
+  gap: 6px;
+  justify-content: center;
+  text-align: left;
+  font-size: 13px;
+  color: var(--dim);
+  line-height: 1.8;
+}
+.keyNote svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+}
+@media (max-width: 560px) {
+  .keyGate .brand {
+    top: 17px;
+    left: 20px;
+  }
+  .keyGate {
+    padding: 82px 15px 36px;
+  }
+  .keyPane > p {
+    font-size: 14px;
+  }
+  .keyNote {
+    font-size: 12px;
+  }
+}

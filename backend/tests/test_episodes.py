@@ -1,3 +1,4 @@
+from conftest import authorize
 from copy import deepcopy
 import base64
 from io import BytesIO
@@ -82,6 +83,7 @@ def studio(tmp_path, monkeypatch):
     with TestClient(
         create_app(tmp_path), base_url="http://localhost", headers={"X-Studio": "local"}
     ) as c:
+        authorize(c)
         ident = str(uuid4())
         url = ROOT + "/" + ident
         text = "第一句话。第二句。"
@@ -468,6 +470,7 @@ def test_busy_revision_consent_quota_and_recovery(tmp_path, monkeypatch):
     params = dict(base_url="http://localhost", headers={"X-Studio": "local"})
     app = create_app(tmp_path)
     with TestClient(app, **params) as c:
+        authorize(c)
         for k in (ident, other):
             c.post(ROOT, json=dict(id=k, text="保留文本"))
         body = dict(rev=1, action="intent", text="用户的文本", consent=True)
@@ -499,6 +502,7 @@ def test_busy_revision_consent_quota_and_recovery(tmp_path, monkeypatch):
             }
             db.commit()
     with TestClient(create_app(tmp_path), **params) as c:
+        authorize(c)
         recovered = c.get(url(ident)).json()
         assert not recovered["job"] and "中断" in recovered["error"]
         assert recovered["writing"]["lines"] == SCRIPT["lines"]

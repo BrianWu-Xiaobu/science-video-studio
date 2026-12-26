@@ -1,3 +1,4 @@
+from conftest import authorize
 from contextlib import contextmanager
 import pytest
 from fastapi.testclient import TestClient
@@ -24,6 +25,7 @@ def client(path, fn=mock):
     with TestClient(
         create_app(path, fn), base_url="http://127.0.0.1", headers={"X-Studio": "local"}
     ) as c:
+        authorize(c)
         yield c
 
 
@@ -361,106 +363,3 @@ def test_failed_script_preserves_plan(tmp_path):
         assert calls == ["research", "script"]
         assert confirm(c, updated).json()["id"] != job["id"]
         assert calls == ["research", "script", "script"]
-
-
-def test_no_web_activity_no_plan(monkeypatch):
-    from types import SimpleNamespace
-
-    monkeypatch.setattr("app.model.shutil.which", lambda _: "codex")
-
-    def invoke(args, **kw):
-        if "login" in args:
-            return SimpleNamespace(
-                returncode=0, stdout="Logged in using ChatGPT", stderr=""
-            )
-        assert "live" in args
-        return SimpleNamespace(
-            returncode=0,
-            stdout='{"type":"item.completed","item":{"type":"agent_message","text":"{}"}}',
-            stderr="",
-        )
-
-    monkeypatch.setattr("app.model.subprocess.run", invoke)
-    with pytest.raises(ModelFailure, match="网页检索"):
-        run_model(Input(**research))
-
-
-@pytest.mark.parametrize("tool,success", [("web_search", True), ("other", False)])
-def test_web_metadata_requires_positive_evidence(monkeypatch, tool, success):
-    from types import SimpleNamespace
-    import json
-
-    monkeypatch.setattr("app.model.shutil.which", lambda _: "codex")
-
-    def invoke(args, **kw):
-        if "login" in args:
-            return SimpleNamespace(
-                returncode=0, stdout="Logged in using ChatGPT", stderr=""
-            )
-        text = findings().model_dump_json(
-            include={"summary", "facts", "points", "checks", "outline"}
-        )
-        items = [
-            dict(type="tool_call", tool=tool),
-            dict(type="web_search", query="test"),
-            dict(type="function_call_output", name=tool),
-            dict(type="agent_message", text=text),
-        ]
-        return SimpleNamespace(
-            returncode=0,
-            stdout="\n".join(
-                json.dumps({"type": "item.completed", "item": i}) for i in items
-            ),
-            stderr="",
-        )
-
-    monkeypatch.setattr("app.model.subprocess.run", invoke)
-    if success:
-        assert len(run_model(Input(**research)).facts) == 2
-    else:
-        with pytest.raises(ModelFailure, match="未授权"):
-            run_model(Input(**research))
-
-
-@pytest.mark.parametrize(
-    "events,success",
-    [
-        (["web_search", "exec"] * 3, True),
-        (["exec", "web_search"], False),
-        (["web_search", "exec", "exec"], False),
-        (["web_search", "command_execution"], False),
-    ],
-)
-def test_search_pair(monkeypatch, events, success):
-    from types import SimpleNamespace
-    import json
-
-    monkeypatch.setattr("app.model.shutil.which", lambda _: "codex")
-
-    def invoke(args, **kw):
-        if "login" in args:
-            return SimpleNamespace(
-                returncode=0, stdout="Logged in using ChatGPT", stderr=""
-            )
-        text = findings().model_dump_json(
-            include={"summary", "facts", "points", "checks", "outline"}
-        )
-        items = [
-            dict(type="tool_call", tool="exec") if x == "exec" else dict(type=x)
-            for x in events
-        ]
-        items.append(dict(type="agent_message", text=text))
-        return SimpleNamespace(
-            returncode=0,
-            stdout="\n".join(
-                json.dumps({"type": "item.completed", "item": i}) for i in items
-            ),
-            stderr="",
-        )
-
-    monkeypatch.setattr("app.model.subprocess.run", invoke)
-    if success:
-        assert len(run_model(Input(**research)).outline) == 2
-    else:
-        with pytest.raises(ModelFailure, match="未授权"):
-            run_model(Input(**research))

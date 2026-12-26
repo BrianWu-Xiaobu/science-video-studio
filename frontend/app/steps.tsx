@@ -1,3 +1,4 @@
+import { scoped } from "./session";
 import { useState, useRef } from "react";
 import { ArrowDown, ArrowUp, Trash2, ArrowUpRight } from "lucide-react";
 import {
@@ -509,7 +510,7 @@ export function Position({
                   disabled={b.speed < 80 || b.speed > 450}
                   onClick={() => {
                     localStorage.setItem(
-                      "author",
+                      scoped("author"),
                       JSON.stringify({ style: b.style, speed: b.speed }),
                     );
                     notify("已保存");
@@ -521,7 +522,9 @@ export function Position({
                   onClick={() => {
                     set({
                       ...b,
-                      ...JSON.parse(localStorage.getItem("author") || "{}"),
+                      ...JSON.parse(
+                        localStorage.getItem(scoped("author")) || "{}",
+                      ),
                     });
                     notify("已应用");
                   }}
@@ -530,7 +533,7 @@ export function Position({
                 </button>
                 <button
                   onClick={() => {
-                    localStorage.removeItem("author");
+                    localStorage.removeItem(scoped("author"));
                     notify("已清除");
                   }}
                 >
@@ -627,7 +630,9 @@ export function Structure({
       action === "write" &&
       hasCopy &&
       !changed &&
-      !confirm("已有完成的初稿副本。重新写稿会再次使用账号额度，确认继续吗？")
+      !confirm(
+        "已有完成的初稿副本。重新写稿会再次使用你的 API 额度，确认继续吗？",
+      )
     )
       return;
     if (action === "write" && w && !changed) return act("resume");

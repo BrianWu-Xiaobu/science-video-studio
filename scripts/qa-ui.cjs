@@ -45,7 +45,20 @@ with zipfile.ZipFile("data/audit/real.docx","w") as z:
 ]);
 async function main() {
   const browser = await chromium.launch({ channel: "chrome", headless: true });
+  const auth = await fetch("http://127.0.0.1:8140/api/v1/session", {
+    method: "POST",
+    headers: { "X-Studio": "local", "Content-Type": "application/json" },
+    body: JSON.stringify({ key: "sk-offline-fixture-only" }),
+  });
+  assert.equal(auth.status, 200);
+  const { token, workspace } = await auth.json();
+  const seed = (page) =>
+    page.addInitScript(
+      (t) => sessionStorage.setItem("studio:access", t),
+      token,
+    );
   const p = await browser.newPage({ viewport: { width: 1350, height: 900 } });
+  await seed(p);
   p.setDefaultTimeout(7000);
   const err = [],
     posts = [];
@@ -92,7 +105,9 @@ async function main() {
   const state = async () => {
     const id = new URL(p.url()).searchParams.get("id");
     return (
-      await fetch(api + "/" + id, { headers: { "X-Studio": "local" } })
+      await fetch(api + "/" + id, {
+        headers: { "X-Studio": "local", Authorization: "Bearer " + token },
+      })
     ).json();
   };
   let disconnected = false;
@@ -535,6 +550,7 @@ async function main() {
     await testcase("stale", async () => {
       await startOld();
       const other = await browser.newPage();
+      await seed(other);
       await other.route("**/api/v1/**", async (r) =>
         r.fulfill({
           response: await r.fetch({
@@ -605,7 +621,10 @@ async function main() {
       assert.equal(await p.getByLabel("语速（字 / 分）").inputValue(), "270");
       await click("清除记忆");
       assert.equal(
-        await p.evaluate(() => localStorage.getItem("author")),
+        await p.evaluate(
+          (w) => localStorage.getItem("studio:" + w + ":author"),
+          workspace,
+        ),
         null,
       );
     });

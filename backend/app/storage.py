@@ -48,7 +48,7 @@ def open_db(folder=None):
         command.upgrade(cfg, "head")
         conn.execute(
             update(Draft)
-            .where(Draft.owner_id == "local", Draft.status == "generating")
+            .where(Draft.status == "generating")
             .values(
                 status="interrupted", error="服务已重启，原文仍在。请确认后重新开始。"
             )
@@ -59,6 +59,7 @@ def open_db(folder=None):
 class Episode(Base):
     __tablename__ = "episodes"
     id: Mapped[str] = mapped_column(String, primary_key=True)
+    owner_id: Mapped[str]
     rev: Mapped[int]
     updated: Mapped[int]
     job: Mapped[str]

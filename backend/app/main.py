@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import time
@@ -11,12 +12,11 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
-from . import episodes
+from . import episodes, access
+from .access import owner
 from .storage import Draft, open_db
 from .schemas import Input, Decision, Project, Summary, Structure, Research
 from .model import ModelFailure, run_model
-
-OWNER = "local"
 
 
 def now():
@@ -34,8 +34,20 @@ def create_app(folder=None, generate=run_model):
     async def lifespan(app):
         app.state.db = open_db(folder)
         episodes.recover(app.state.db)
-        yield
-        app.state.db.dispose()
+        app.state.sessions = access.Sessions(app.state.db)
+
+        async def cleanup():
+            while True:
+                await asyncio.sleep(60)
+                app.state.sessions.purge()
+
+        cleaner = asyncio.create_task(cleanup())
+        try:
+            yield
+        finally:
+            cleaner.cancel()
+            app.state.sessions.close()
+            app.state.db.dispose()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     gate = Lock()
@@ -61,11 +73,20 @@ def create_app(folder=None, generate=run_model):
             4100000 if request.url.path == "/api/v1/episodes/import/docx" else 160000
         ):
             return error(413, "内容太长，请分段处理。")
+        ctx = None
+        if request.url.path != "/api/v1/session":
+            a = app.state.sessions.get(access.bearer(request))
+            if not a:
+                return error(401, "请先连接自己的 API Key。")
+            ctx = access.current.set(a)
         try:
             res = await call_next(request)
         except Exception as exc:
             logging.error("Request failed: %s", type(exc).__name__)
             return error(500, "暂时无法完成操作，请刷新重试。")
+        finally:
+            if ctx is not None:
+                access.current.reset(ctx)
         res.headers["Cache-Control"] = "no-store"
         return res
 
@@ -101,13 +122,13 @@ def create_app(folder=None, generate=run_model):
             values.update(status="failed", error=str(exc))
         except Exception as exc:
             logging.error("Generation failed: %s", type(exc).__name__)
-            values.update(status="failed", error="本机模型暂不可用，原稿已保存。")
+            values.update(status="failed", error="模型服务暂不可用，原稿已保存。")
         with Session(app.state.db) as db:
             db.execute(
                 update(Draft)
                 .where(
                     Draft.id == pid,
-                    Draft.owner_id == OWNER,
+                    Draft.owner_id == owner(),
                     Draft.status == "generating",
                 )
                 .values(updated=now(), **values)
@@ -115,7 +136,7 @@ def create_app(folder=None, generate=run_model):
             db.commit()
 
     def fetch(db, pid):
-        d = db.scalar(select(Draft).where(Draft.id == pid, Draft.owner_id == OWNER))
+        d = db.scalar(select(Draft).where(Draft.id == pid, Draft.owner_id == owner()))
         if d is None:
             raise HTTPException(404, "找不到这次创作。")
         return d
@@ -129,7 +150,7 @@ def create_app(folder=None, generate=run_model):
                     select(
                         Draft.id, Draft.title, Draft.status, Draft.mode, Draft.updated
                     )
-                    .where(Draft.owner_id == OWNER)
+                    .where(Draft.owner_id == owner())
                     .order_by(Draft.updated.desc())
                 )
             ]
@@ -149,7 +170,7 @@ def create_app(folder=None, generate=run_model):
                 # No extra model job on a double click, reload, or unchanged submission.
                 # Match literal draft text for edits so paragraph offsets never shift.
                 condition = [
-                    Draft.owner_id == OWNER,
+                    Draft.owner_id == owner(),
                     Draft.mode == data.mode,
                     Draft.status.in_(["ready", "accepted", "generating"]),
                     Draft.line == data.line,
@@ -170,13 +191,13 @@ def create_app(folder=None, generate=run_model):
                     return Project.model_validate(existing)
             if not save and db.scalar(
                 select(Draft.id).where(
-                    Draft.owner_id == OWNER, Draft.status == "generating"
+                    Draft.owner_id == owner(), Draft.status == "generating"
                 )
             ):
                 raise HTTPException(409, "还有一项正在生成，请稍后再试。可先仅保存。")
             d = Draft(
                 id=uuid4().hex,
-                owner_id=OWNER,
+                owner_id=owner(),
                 title=data.text.strip().splitlines()[0][:60],
                 updated=now(),
                 status="saved" if save else "generating",
@@ -239,7 +260,7 @@ def create_app(folder=None, generate=run_model):
                 return Project.model_validate(plan)
             if db.scalar(
                 select(Draft.id).where(
-                    Draft.owner_id == OWNER, Draft.status == "generating"
+                    Draft.owner_id == owner(), Draft.status == "generating"
                 )
             ):
                 raise HTTPException(409, "已有任务正在执行，请稍后确认。")
@@ -253,7 +274,7 @@ def create_app(folder=None, generate=run_model):
             }
             job = Draft(
                 id=uuid4().hex,
-                owner_id=OWNER,
+                owner_id=owner(),
                 parent=plan.id,
                 title=plan.title,
                 status="generating",
@@ -268,6 +289,7 @@ def create_app(folder=None, generate=run_model):
             tasks.add_task(process, job.id, data)
             return view
 
+    access.bind(app)
     episodes.bind(app)
     return app
 

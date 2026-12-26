@@ -1,3 +1,4 @@
+import { headers, expired } from "./session";
 export const modes = {
   auto: "自动选择",
   script: "逐字稿",
@@ -78,9 +79,11 @@ export function suggest(value: string): Exclude<Mode, "auto"> {
 export async function api<T>(path = "", payload?: object): Promise<T> {
   const r = await fetch("/api/v1/projects" + path, {
     cache: "no-store",
-    headers: { "X-Studio": "local", "Content-Type": "application/json" },
+    headers: headers(),
+    redirect: "error",
     ...(payload ? { method: "POST", body: JSON.stringify(payload) } : {}),
   });
+  if (r.status === 401) expired();
   const data = await r.json().catch(() => null);
   if (!r.ok || !data)
     throw Error(data?.error?.message || "本地服务暂时没有响应，请稍后重试。");

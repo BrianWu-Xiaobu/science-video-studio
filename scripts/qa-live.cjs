@@ -7,9 +7,10 @@ const host = "http://127.0.0.1:8137",
   dir = "data/audit";
 const ui = "http://127.0.0.1:" + (process.env.QA_PORT || 3000);
 const log = (...v) => console.log(new Date().toISOString().slice(11, 19), ...v);
+let token;
 async function state(id) {
   let res = await fetch(host + root + "/" + id, {
-    headers: { "X-Studio": "local" },
+    headers: { "X-Studio": "local", Authorization: "Bearer " + token },
   });
   assert.equal(res.status, 200);
   return res.json();
@@ -18,10 +19,10 @@ async function main() {
   assert.equal(
     process.env.STUDIO_LIVE_TEST,
     "yes",
-    "Live QA uses Codex quota; explicit opt-in required",
+    "Live QA bills your API account; explicit opt-in required",
   );
   fs.mkdirSync(dir, { recursive: true });
-  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  const browser = await chromium.launch({ channel: "chrome", headless: false });
   const p = await browser.newPage({ viewport: { width: 1440, height: 960 } });
   const errors = [];
   p.on("pageerror", (e) => errors.push(e.message));
@@ -32,7 +33,7 @@ async function main() {
   const actions = [];
   await p.route("**/api/v1/**", async (route) => {
     const req = route.request();
-    if (req.method() === "POST") {
+    if (req.method() === "POST" && !req.url().endsWith("/session")) {
       const a = req.postDataJSON().action || "new";
       actions.push(a);
       log("POST", a);
@@ -267,6 +268,11 @@ async function main() {
     },
   };
   try {
+    await p.goto(ui + "/");
+    log("在测试浏览器连接自己的测试密钥，连接后将执行付费测试。");
+    await p.locator(".composer").waitFor({ timeout: 180000 });
+    token = await p.evaluate(() => sessionStorage.getItem("studio:access"));
+    assert.ok(token);
     for (const c of process.argv.slice(2)) {
       if (quota) break;
       const before = actions.length;
@@ -282,6 +288,11 @@ async function main() {
     }
     assert.deepEqual(errors, []);
   } finally {
+    if (token)
+      await fetch(host + "/api/v1/session", {
+        method: "DELETE",
+        headers: { "X-Studio": "local", Authorization: "Bearer " + token },
+      }).catch(() => {});
     await browser.close();
   }
 }

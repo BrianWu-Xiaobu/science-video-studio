@@ -21,3 +21,6 @@ data/
 *.pyc
 coverage/
 *.tsbuildinfo
+
+workspace.secret
+legacy-workspace.code

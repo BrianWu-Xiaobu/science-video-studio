@@ -8,6 +8,7 @@ from sqlalchemy import select, update, func
 from sqlalchemy.orm import Session
 from pydantic import ValidationError
 from .model import ModelFailure
+from .access import owner
 from .storage import Episode
 from .workflow import initial, execute, command, earlier_version
 
@@ -22,7 +23,7 @@ def view(e):
 
 def load(db, pid):
     e = db.get(Episode, pid)
-    if not e:
+    if not e or e.owner_id != owner():
         raise HTTPException(404, "找不到本期创作。")
     return e
 
@@ -115,7 +116,11 @@ def bind(app):
                     recoveredFrom=e.state.get("recoveredFrom"),
                     job=e.job,
                 )
-                for e in db.scalars(select(Episode).order_by(Episode.updated.desc()))
+                for e in db.scalars(
+                    select(Episode)
+                    .where(Episode.owner_id == owner())
+                    .order_by(Episode.updated.desc())
+                )
             ]
 
     @app.get(root + "/{pid}")
@@ -132,8 +137,8 @@ def bind(app):
             raise HTTPException(422, "请填写内容，不超过三万字。") from None
         with gate, Session(app.state.db) as db:
             if old := db.get(Episode, pid):
-                return view(old)
-            e = Episode(id=pid, rev=0)
+                return view(load(db, pid))
+            e = Episode(owner_id=owner(), id=pid, rev=0)
             db.add(e)
             return save(db, e, state)
 
@@ -148,7 +153,7 @@ def bind(app):
                 if data.get("branch"):
                     if s["stage"] == "draft":
                         s = earlier_version(s, data["branch"])
-                        e = Episode(id=str(uuid4()), rev=0)
+                        e = Episode(owner_id=owner(), id=str(uuid4()), rev=0)
                         db.add(e)
                     else:
                         # Navigating is read-only until the user actually submits edits.
@@ -172,7 +177,11 @@ def bind(app):
                     and data.get("web") is not True
                 ):
                     raise HTTPException(403, "请确认本次模型调用或公开检索。")
-                if db.scalar(select(Episode.id).where(Episode.job != "").limit(1)):
+                if db.scalar(
+                    select(Episode.id)
+                    .where(Episode.owner_id == owner(), Episode.job != "")
+                    .limit(1)
+                ):
                     raise HTTPException(409, "另一期正在处理，请等它完成后再发起调用。")
             result = save(db, e, s, job)
             if job:

@@ -262,7 +262,7 @@ export function Planning({
               <b>写稿前请确认这 {parts.length} 段的内容与顺序</b>
               <p>
                 保存结构只存本机。确认写稿会把本期选题、调研依据、讲法拆解和当前结构发送给
-                Codex，按 {total} 秒写逐字稿与分镜。
+                你配置的 API，按 {total} 秒写逐字稿与分镜。
               </p>
             </div>
             <div className="flex gap-3 justify-end flex-wrap mt-4 items-center">

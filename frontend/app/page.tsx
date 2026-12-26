@@ -14,6 +14,8 @@ import { clearDraft, useTabValue } from "./tabDraft";
 import { subtitles } from "./subtitles";
 import { Position, Structure } from "./steps";
 import Draft from "./editor";
+import { headers, expired, scoped, type Account } from "./session";
+import Connection from "./connection";
 import Delivery from "./delivery";
 const steps = [
   "首页",
@@ -37,10 +39,12 @@ const root = "/api/v1/episodes";
 async function api(path: string, body?: object) {
   const res = await fetch(root + path, {
     method: body ? "POST" : "GET",
-    headers: { "X-Studio": "local", "Content-Type": "application/json" },
+    headers: headers(),
+    redirect: "error",
     body: body ? JSON.stringify(body) : undefined,
     cache: "no-store",
   });
+  if (res.status === 401) expired();
   const data = await res.json().catch(() => null);
   if (!data) throw Error("工作台连接中断，请检查本机服务后重试。");
   if (!res.ok) throw Error(data.error?.message || "服务暂时不可用");
@@ -83,11 +87,58 @@ function Progress({ s }: { s: Episode }) {
   );
 }
 export default function Home() {
+  return (
+    <Connection>
+      {(account, leave) => (
+        <Workspace key={account.workspace} account={account} leave={leave} />
+      )}
+    </Connection>
+  );
+}
+
+function Workspace({
+  account,
+  leave,
+}: {
+  account: Account;
+  leave: () => Promise<void>;
+}) {
+  const [disconnectError, report] = useState("");
   const [list, setList] = useState<Recent[]>([]),
     [s, set] = useState<Episode | null>(null),
     [waiting, wait] = useState(false),
     [error, fail] = useState(""),
     [menu, show] = useState(false);
+  const controls = (
+    <>
+      <p>
+        OpenAI · {account.model} · •••• {account.suffix}
+      </p>
+      <small>
+        模型和联网检索由此密钥的 API 账户付费。闲置 1 小时或连接满 8
+        小时将退出。更换密钥会切换工作区。
+      </small>
+      <button
+        onClick={async () => {
+          if (
+            (s?.job || list.some((x) => x.job)) &&
+            !confirm(
+              "已发出的请求仍可能产生费用。断开后会停止后续调用，继续吗？",
+            )
+          )
+            return;
+          try {
+            await leave();
+          } catch {
+            report("连接中断，请稍后再试。");
+          }
+        }}
+      >
+        断开或更换 API Key
+      </button>
+      {disconnectError && <p role="alert">{disconnectError}</p>}
+    </>
+  );
   const [view, viewAs] = useState<number | null>(null),
     [collapsed, collapse] = useState(false),
     [dialog, popup] = useState(""),
@@ -103,7 +154,7 @@ export default function Home() {
   }
   function open(id = "", push = true) {
     if (!id && push) {
-      clearDraft("home");
+      clearDraft(scoped("home"));
       resetHome((x) => x + 1);
     }
     const n = ++seq.current;
@@ -258,7 +309,7 @@ export default function Home() {
       wait(false);
     }
   }
-  const key = s ? s.id + "-" + s.rev : "home";
+  const key = s ? s.id + "-" + s.rev : scoped("home");
   const recovered =
     s &&
     list.find(
@@ -380,10 +431,10 @@ export default function Home() {
             </button>
             <button
               className="workspace ghost"
-              onClick={() => popup("本地工作区")}
+              onClick={() => popup("API Key 设置")}
             >
               <Icon name="HardDrive" />
-              本地工作区
+              API Key 设置
               <div className="spacer" />
               <Icon name="Settings" />
             </button>
@@ -404,6 +455,7 @@ export default function Home() {
         <Modal name={dialog} close={() => popup("")}>
           {dialog === "项目记录" ? (
             <>
+              {controls}
               {log || <p>暂无调用记录</p>}
               <p>项目保存在本机。未提交的编辑只在当前标签页保留。</p>
             </>
@@ -443,13 +495,11 @@ export default function Home() {
             </>
           ) : (
             <>
-              <p>
-                当前有 {list.length} 个项目。本机使用 Codex
-                账号额度，额度不足即停。
-              </p>
+              {controls}
+              <p>当前工作区有 {list.length} 个项目。</p>
               <button
                 onClick={() => {
-                  localStorage.removeItem("author");
+                  localStorage.removeItem(scoped("author"));
                   popup("");
                 }}
               >

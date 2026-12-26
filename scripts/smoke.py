@@ -1,6 +1,6 @@
 """Drive the real text provider through the product API with a disposable database."""
 
-import json, sys, tempfile
+import json, sys, tempfile, getpass
 from datetime import datetime
 from pathlib import Path
 
@@ -10,6 +10,12 @@ from fastapi.testclient import TestClient
 from app.main import create_app
 from app.model import run_model
 
+if (
+    not sys.stdin.isatty()
+    or input("真实测试使用付费 API。输入 YES 继续 ").strip() != "YES"
+):
+    raise SystemExit("未授权付费测试。")
+key = getpass.getpass("专用测试 API Key（不回显） ").strip()
 cases = [
     dict(mode="idea", text="最近对记忆挺感兴趣，想做一期科普。"),
     dict(
@@ -62,6 +68,10 @@ def trial(i):
             headers={"x-studio": "local"},
         ) as c,
     ):
+        access = c.post("/api/v1/session", json={"key": key})
+        if not access.is_success:
+            raise SystemExit("密钥验证失败。")
+        c.headers["Authorization"] = "Bearer " + access.json()["token"]
         pid = c.post("/api/v1/projects", json={**case, "consent": True}).json()["id"]
         record = c.get("/api/v1/projects/" + pid).json()
         good = record["status"] == "ready"
@@ -74,7 +84,7 @@ def trial(i):
 - 阶段：阶段2-1
 - 模型：OpenAI / {m["model"]}
 - 写入时间：{now}
-- 使用已登录账号。非流式调用，CLI 未提供的字段记为 -。不估算金额。
+- 使用本次输入的 API Key。非流式调用，接口未提供的字段记为 -。不估算金额。
 
 | 时间 | 链路 | 请求 ID | 输入 token | 输出 token | 首字耗时 | 总耗时 | 结构校验 | 重试次数 | 结果 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
