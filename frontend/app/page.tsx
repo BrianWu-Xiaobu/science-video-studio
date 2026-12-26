@@ -1,1036 +1,851 @@
 "use client";
+import { useEffect, useRef, useState } from "react";
 import {
-  useState,
-  useEffect,
-  useRef,
-  useCallback,
-  type ReactNode,
-} from "react";
-import {
-  ArrowUpRight,
-  ArrowRight,
-  BookOpen,
-  Check,
-  ChevronDown,
-  CircleHelp,
-  Clock3,
-  Copy,
-  Database,
-  FileText,
-  History,
-  Lightbulb,
-  LoaderCircle,
-  LockKeyhole,
-  PanelLeft,
-  PenLine,
+  Orbit,
   Plus,
-  RefreshCw,
-  Search,
-  Sparkles,
-  Target,
-  X,
-  Bookmark,
-  PencilLine,
-  RotateCcw,
-  ChevronLeft,
+  Feather,
+  PanelLeft,
+  ArrowRight,
+  Paperclip,
+  LoaderCircle,
+  BookOpenCheck,
+  FileSearch,
+  Check,
+  ArrowUp,
+  ArrowDown,
+  Trash2,
 } from "lucide-react";
-import { Planning } from "./planning";
-import { Manuscript } from "./manuscript";
 import {
-  modes,
-  labels,
-  api,
-  suggest,
-  type Draft,
-  type Summary,
-  type Mode,
-} from "./studio";
+  type Episode,
+  type Recent,
+  type Chapter,
+  type Props,
+  stages,
+  jobs,
+  toggle,
+  getTitle,
+} from "./episode";
+import { Evidence } from "./evidence";
+import Draft from "./editor";
+import { subtitles } from "./subtitles";
 
-const examples = [
-  [
-    "为什么一走进房间，就忘了自己要拿什么？",
-    "把纸飞机带到太空扔出去，它能一路滑翔到月球吗？",
-    "雨后那股泥土的香味，到底从哪儿来？",
-  ],
-  [
-    "给小学生讲讲为什么看不见空气。",
-    "人为什么听录音会觉得自己的声音很陌生？",
-    "坐车看书为什么容易晕车？",
-  ],
-  [
-    "为什么闻到一种味道，突然想起了小时候？",
-    "为什么清晨的月亮看起来还能那么亮？",
-    "海水为什么是咸的？用生活中的例子讲。",
-  ],
-];
-const icons = {
-  auto: Sparkles,
-  script: FileText,
-  idea: Lightbulb,
-  topic: Target,
-  research: Search,
-  rewrite: PencilLine,
-  save: Bookmark,
-};
-const entries = ["auto", "auto", "auto"] as const;
-const err = (e: unknown) =>
-  e instanceof Error ? e.message : "操作没有完成，请再试一次。";
-
-function Dialog({
-  title,
-  close,
-  children,
-}: {
-  title: string;
-  close: () => void;
-  children: ReactNode;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const el = ref.current!;
-    el.showModal();
-    return () => el.close();
-  }, []);
-  return (
-    <dialog
-      ref={ref}
-      onCancel={close}
-      onClick={(e) => {
-        if (e.target === ref.current) close();
-      }}
-    >
-      <div className="dialog-in">
-        <div className="flex items-center justify-between gap-3">
-          <h2>{title}</h2>
-          <button className="icon" aria-label="关闭" onClick={close}>
-            <X />
-          </button>
-        </div>
-        {children}
-      </div>
-    </dialog>
-  );
+const root = "/api/v1/episodes";
+async function api(path: string, body?: object) {
+  const res = await fetch(root + path, {
+    method: body ? "POST" : "GET",
+    headers: { "X-Studio": "local", "Content-Type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+    cache: "no-store",
+  });
+  const data = await res.json();
+  if (!res.ok) throw Error(data.error?.message || "服务暂时不可用");
+  return data;
 }
-function Group({
-  item,
-  choose,
-  research,
-  open,
-  changed,
-  edit,
-  busy,
-}: {
-  item: Draft;
-  research: (text: string, index?: number) => void;
-  open: (id: string) => void;
-  changed: (d: Draft) => void;
-  choose: (yes: boolean, idx?: number) => void;
-  edit: (value: string, mode: Mode) => void;
-  busy: boolean;
-}) {
-  const [pick, setPick] = useState(item.choice ?? 0);
-  const [copied, setCopied] = useState(false);
-  const { mode, status, result: r } = item;
-  const selected = item.choice ?? pick;
-  const idea = mode === "idea",
-    rewrite = mode === "rewrite";
-  const ready = status === "ready",
-    accepted = status === "accepted";
-  if (mode === "research" && r)
-    return <Planning item={item} open={open} changed={changed} />;
-  if (mode === "script" && r && status !== "generating")
-    return (
-      <>
-        <div className="output mb-4">
-          {item.parent ? (
-            <button className="flat" onClick={() => open(item.parent!)}>
-              <ChevronLeft /> 查看已确认结构与来源
-            </button>
-          ) : (
-            <div className="notice">
-              旧版历史稿 · 未经结构确认
-              <button
-                className="alt"
-                onClick={() => edit(item.text, "research")}
-              >
-                返回选题调研
-              </button>
-            </div>
-          )}
-        </div>
-        <Manuscript item={item} edit={(t) => edit(t, "rewrite")} />
-      </>
-    );
-  const value =
-    accepted && r
-      ? idea
-        ? r.points[selected].title
-        : rewrite
-          ? r.revision
-          : item.text
-      : item.text;
-  const text =
-    r && (ready || accepted)
-      ? rewrite
-        ? r.revision
-        : [r.summary, ...r.points.map((p) => p.title + "\n" + p.detail)].join(
-            "\n\n",
-          )
-      : item.text;
-  async function copy() {
-    await navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
-  }
-  return (
-    <article className="output">
-      <div className="flex items-center gap-3">
-        <span className="tag">{labels[status]}</span>
-        <span className="muted">
-          {modes[mode]} ·{" "}
-          {new Date(item.updated).toLocaleString("zh-CN", { hour12: false })}
-        </span>
-      </div>
-      <h1>{item.title}</h1>
-      {status === "generating" && (
-        <div className="notice">
-          <LoaderCircle className="animate-spin" />
-          <div>
-            {mode === "script"
-              ? "正在写逐字稿和分镜…"
-              : mode === "research"
-                ? "正在查阅公开资料、拆解讲法并拟定结构…"
-                : idea
-                  ? "正在整理备选角度…"
-                  : "正在整理你的文字…"}
-            <small>已保存原文。不需要重复提交，稍后可从最近创作中查看。</small>
-          </div>
-        </div>
-      )}
-      {item.error && <div className="notice">{item.error}</div>}
-      {mode === "script" && item.parent && (
-        <button className="alt mb-4" onClick={() => open(item.parent!)}>
-          回到已确认结构
-        </button>
-      )}
-      <div className="paper">
-        <div className="flex items-center justify-between">
-          <h3>{r && status !== "rejected" ? "原文" : "我的文字"}</h3>
-          {(!r || status === "rejected") && (
-            <button className="flat" onClick={copy}>
-              <Copy />
-              {copied ? "已复制" : "复制"}
-            </button>
-          )}
-        </div>
-        <p className="prose">{item.text}</p>
-        {item.instruction && <small>修改要求 · {item.instruction}</small>}
-      </div>
-      {r && status !== "rejected" && (
-        <div className="paper answer">
-          <div className="flex items-center justify-between">
-            <h3>
-              {idea ? "备选方向" : rewrite ? "修改后全文" : "选题与待查证问题"}
-            </h3>
-            <button className="flat" onClick={copy}>
-              <Copy />
-              {copied ? "已复制" : "复制结果"}
-            </button>
-          </div>
-          <p className="prose">{r.summary}</p>
-          {r.revision && <p className="prose revision">{r.revision}</p>}
-          {r.points.map((p, i) => {
-            const body = (
-              <>
-                <b>{p.title}</b>
-                <p>{p.detail}</p>
-              </>
-            );
-            return idea ? (
-              <button
-                type="button"
-                disabled={accepted}
-                aria-pressed={selected === i}
-                className={"point " + (selected === i ? "picked" : "")}
-                key={i}
-                onClick={() => setPick(i)}
-              >
-                {body}
-                {selected === i && <Check size={18} />}
-              </button>
-            ) : (
-              <div className="point" key={i}>
-                {body}
-              </div>
-            );
-          })}
-          <small>Codex 生成 · 尚未联网核实，请自行复核。</small>
-        </div>
-      )}
-      {status === "rejected" && (
-        <p className="muted">已放弃这次建议，保留原文。</p>
-      )}
-      {(idea && r && (ready || accepted)) ||
-      (mode === "topic" && r && (ready || accepted)) ? (
-        <section className="paper next-step">
-          <b>下一步 · 调研与结构设计</b>
-          <p className="prose">
-            {idea ? r!.points[selected].title : item.text}
-          </p>
-          <small>
-            将以上选题交给 Codex
-            检索公开资料，返回依据、讲法拆解和分段大纲。确认结构前不写稿。
-          </small>
-          <div className="flex gap-3 justify-end flex-wrap mt-4">
-            {ready && (
-              <button
-                className="flat"
-                disabled={busy}
-                onClick={() => choose(false)}
-              >
-                放弃建议
-              </button>
-            )}
-            <button
-              className="alt"
-              disabled={busy}
-              onClick={() =>
-                edit(idea ? r!.points[selected].title : item.text, "research")
-              }
-            >
-              修改选题
-            </button>
-            <button
-              className="primary"
-              disabled={busy}
-              onClick={() =>
-                research(
-                  idea ? r!.points[selected].title : item.text,
-                  idea && ready ? selected : undefined,
-                )
-              }
-            >
-              {idea && ready ? "选定并调研" : "查看或开始调研"} <ArrowRight />
-            </button>
-          </div>
-        </section>
-      ) : (
-        mode !== "script" && (
-          <div className="flex justify-end gap-3 flex-wrap">
-            {ready ? (
-              <>
-                <button
-                  className="alt"
-                  disabled={busy}
-                  onClick={() => choose(false)}
-                >
-                  放弃建议
-                </button>
-                <button
-                  className="primary"
-                  disabled={busy}
-                  onClick={() => choose(true, idea ? selected : undefined)}
-                >
-                  <Check /> {idea ? "采纳所选方向" : "采纳结果"}
-                </button>
-              </>
-            ) : (
-              status !== "generating" && (
-                <button
-                  className="primary"
-                  onClick={() => edit(value, mode === "save" ? "auto" : mode)}
-                >
-                  {item.error ? <RotateCcw /> : <PenLine />}
-                  {item.error
-                    ? "返回编辑并重试"
-                    : accepted && idea
-                      ? "修改选题"
-                      : "继续编辑"}
-                </button>
-              )
-            )}
-          </div>
-        )
-      )}
-    </article>
-  );
-}
-
 export default function Home() {
-  const [list, setList] = useState<Summary[]>([]);
-  const [reused, setReused] = useState(false);
-  const [active, setActive] = useState<Draft | null>(null);
-  const [value, setValue] = useState("");
-  const [mode, setMode] = useState<Mode>("auto");
-  const [line, setLine] = useState<number | null>(null);
-  const [instruction, setInstruction] = useState("");
-  const [example, setExample] = useState(0);
-  const [collapsed, setCollapsed] = useState(false);
-  const [mobile, setMobile] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [modal, setModal] = useState<
-    "guide" | "confirm" | "search" | "reset" | null
-  >(null);
-  const [query, setQuery] = useState("");
-  const [problem, setProblem] = useState("");
-  const [offline, setOffline] = useState(false);
-  const box = useRef<HTMLTextAreaElement>(null);
-  const current = useRef(0);
-  const lock = useRef(false);
-  useEffect(() => {
-    function route() {
-      const id = location.hash.slice(1);
-      if (!/^[a-f0-9]{32}$/.test(id)) {
-        current.current++;
-        setActive(null);
-        return;
-      }
-      const turn = ++current.current;
-      api<Draft>("/" + id)
+  const [list, setList] = useState<Recent[]>([]),
+    [s, set] = useState<Episode | null>(null),
+    [waiting, wait] = useState(false),
+    [error, fail] = useState(""),
+    [menu, show] = useState(false);
+  const seq = useRef(0),
+    locked = useRef(false);
+  function recent() {
+    api("")
+      .then(setList)
+      .catch(() => fail("连接失败，请检查本机服务。"));
+  }
+  function open(id = "", push = true) {
+    const n = ++seq.current;
+    show(false);
+    fail("");
+    set(null);
+    if (push) window.history.pushState(null, "", id ? "?id=" + id : "/");
+    if (id)
+      api("/" + id)
         .then((d) => {
-          if (turn === current.current) {
-            setActive(d);
-            setReused(false);
-          }
+          if (seq.current === n) set(d);
         })
-        .catch((e) => setProblem(err(e)));
-    }
-    if (location.hash) route();
-    window.addEventListener("hashchange", route);
-    return () => window.removeEventListener("hashchange", route);
-  }, []);
-  function address(id = "") {
-    window.history.replaceState(
-      null,
-      "",
-      location.pathname + (id ? "#" + id : ""),
-    );
+        .catch((e) => fail(e.message));
   }
-
-  const refresh = useCallback(async () => {
-    try {
-      const data = await api<Summary[]>();
-      setList(data);
-      setOffline(false);
-    } catch {
-      setOffline(true);
+  useEffect(() => {
+    function read() {
+      open(new URLSearchParams(location.search).get("id") || "", false);
+      recent();
     }
-  }, []);
-  useEffect(() => {
-    const t = setTimeout(refresh, 0);
-    return () => clearTimeout(t);
-  }, [refresh]);
-  const waiting =
-    list.some((i) => i.status === "generating") ||
-    active?.status === "generating";
-  useEffect(() => {
-    if (!waiting) return;
-    const id = setInterval(async () => {
-      if (active?.status === "generating") {
-        try {
-          const d = await api<Draft>("/" + active.id);
-          setActive((prev) =>
-            prev?.id === d.id && prev.status === "generating" ? d : prev,
-          );
-          setOffline(false);
-          if (d.status !== "generating") refresh();
-        } catch {
-          setOffline(true);
-        }
-      } else refresh();
-    }, 1600);
-    return () => clearInterval(id);
-  }, [active?.id, active?.status, waiting, refresh]);
-  useEffect(() => {
-    const esc = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMobile(false);
+    const timer = setTimeout(read, 0);
+    window.addEventListener("popstate", read);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("popstate", read);
     };
-    window.addEventListener("keydown", esc);
-    return () => window.removeEventListener("keydown", esc);
   }, []);
-  const found =
-    mode === "auto" || suggest(value) === "save" ? suggest(value) : mode;
-  const parts = value.split("\n");
-  const ModeIcon = icons[mode];
-  const isSave = found === "save";
-  function compose(
-    next = "",
-    kind: Mode = "auto",
-    instruction = "",
-    sel: number | null = null,
-  ) {
-    current.current++;
-    address();
-    setReused(false);
-    setValue(next);
-    setMode(kind);
-    setLine(sel);
-    setInstruction(instruction);
-    setActive(null);
-    setProblem("");
-    setMobile(false);
-    setModal(null);
-    window.scrollTo(0, 0);
-    setTimeout(() => box.current?.focus(), 50);
-  }
-  function start() {
-    if (value.trim() && !active) setModal("reset");
-    else compose();
-  }
-  async function open(id: string) {
-    const turn = ++current.current;
-    setModal(null);
-    setMobile(false);
-    setProblem("");
+  useEffect(() => {
+    if (!s?.job) return;
+    let alive = true;
+    const t = setInterval(
+      () =>
+        api("/" + s.id)
+          .then((d) => {
+            if (alive && d.rev > s.rev) {
+              fail("");
+              set(d);
+              recent();
+            }
+          })
+          .catch(() => fail("连接中断，正在重连…")),
+      1800,
+    );
+    return () => {
+      alive = false;
+      clearInterval(t);
+    };
+  }, [s]);
+  async function act(action: string, data: Record<string, unknown> = {}) {
+    if (locked.current || s?.job) return;
+    locked.current = true;
+    wait(true);
+    fail("");
+    const n = seq.current;
     try {
-      const d = await api<Draft>("/" + id);
-      if (turn !== current.current) return;
-      setReused(false);
-      address(d.id);
-      setActive(d);
-      window.scrollTo(0, 0);
-    } catch (e) {
-      setProblem(err(e));
-    }
-  }
-  function send() {
-    if (!value.trim()) {
-      box.current?.focus();
-      setProblem("先写下一句话，再开始创作。");
-      return;
-    }
-    setProblem("");
-    if (isSave) submit(true);
-    else {
-      if (found === "rewrite" && !instruction)
-        setInstruction("润色表达，让口播更自然，保留原意。");
-      setModal("confirm");
-    }
-  }
-  async function submit(save: boolean, direct?: string, pick?: number) {
-    if (busy || lock.current) return;
-    const source = direct ?? value;
-    const task = save ? "save" : direct ? "research" : found;
-    if (!source.trim()) {
-      setProblem("先写下一点内容，就能保存在本机。");
-      box.current?.focus();
-      return;
-    }
-    lock.current = true;
-    setBusy(true);
-    setProblem("");
-    current.current++;
-    try {
-      if (pick !== undefined && active?.mode === "idea") {
-        const chosen = await api<Draft>("/" + active.id + "/decision", {
-          accept: true,
-          index: pick,
+      let d = s;
+      if (!d) {
+        d = (await api("", {
+          text: data.text,
+          id: crypto.randomUUID(),
+        })) as Episode;
+        if (n === seq.current) {
+          set(d);
+          window.history.replaceState(null, "", "?id=" + d.id);
+        }
+      }
+      if (action !== "local")
+        d = await api("/" + d.id, {
+          rev: d.rev,
+          action,
+          ...data,
+          consent: true,
+          web: ["check", "recheck"].includes(action),
         });
-        setActive(chosen);
+      if (n === seq.current) {
+        set(d);
+        if (!["lock", "ignore", "edit", "cite"].includes(action))
+          window.scrollTo(0, 0);
       }
-      const d = await api<Draft>("", {
-        web_consent: task === "research",
-        text: source,
-        mode: task,
-        consent: !save,
-        ...(task === "rewrite" ? { instruction, line } : {}),
-      });
-      setReused(!save && d.status !== "generating");
-      address(d.id);
-      setActive(d);
-      setModal(null);
-      setValue("");
-      setMobile(false);
+      recent();
+    } catch (e) {
+      fail((e as Error).message);
       window.scrollTo(0, 0);
-      await refresh();
-    } catch (e) {
-      setProblem(err(e));
     } finally {
-      lock.current = false;
-      setBusy(false);
+      locked.current = false;
+      wait(false);
     }
   }
-  async function decide(accept: boolean, index?: number) {
-    if (!active || busy) return;
-    setBusy(true);
-    setProblem("");
-    try {
-      const d = await api<Draft>("/" + active.id + "/decision", {
-        accept,
-        index,
-      });
-      setActive((prev) => (prev?.id === d.id ? d : prev));
-      await refresh();
-    } catch (e) {
-      setProblem(err(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-  const rows = (arr: Summary[]) =>
-    arr.map((d) => (
-      <button
-        key={d.id}
-        disabled={busy}
-        className={"row " + (active?.id === d.id ? "selected" : "")}
-        onClick={() => open(d.id)}
-      >
-        <FileText />
-        <span className="truncate">
-          {d.mode === "script"
-            ? "逐字稿 · "
-            : d.mode === "research"
-              ? d.status === "accepted"
-                ? "已确认 · "
-                : d.status === "ready"
-                  ? "待确认 · "
-                  : "调研 · "
-              : d.mode === "topic"
-                ? "策划 · "
-                : d.mode === "idea"
-                  ? "灵感 · "
-                  : d.mode === "rewrite"
-                    ? "润色 · "
-                    : "已存 · "}
-          {d.title}
-        </span>
-        {(d.status === "generating" ||
-          (d.status === "ready" && d.mode !== "script")) && (
-          <i aria-label={labels[d.status]} />
-        )}
-      </button>
-    ));
-  const selector = (confirm: boolean) => (
-    <label className={"select " + (confirm ? "dialog-select" : "")}>
-      <ModeIcon size={17} />
-      {modes[mode]}
-      <ChevronDown size={15} />
-      <select
-        aria-label={confirm ? "本次操作" : "创作模式"}
-        value={mode}
-        onChange={(e) => {
-          const next = e.target.value as Mode;
-          setMode(next);
-          setLine(null);
-          if (next === "rewrite" && !instruction)
-            setInstruction("润色表达，让口播更自然，保留原意。");
-        }}
-      >
-        {(["auto", "idea", "research", "topic", "rewrite"] as Mode[]).map(
-          (m) => (
-            <option key={m} value={m}>
-              {modes[m]}
-            </option>
-          ),
-        )}
-      </select>
-    </label>
-  );
+  const key = s ? s.id + "-" + s.rev : "home";
   return (
-    <div
-      className={
-        "shell " + (collapsed ? "collapsed " : "") + (mobile ? "mobile" : "")
-      }
-    >
-      {mobile && (
+    <div className="desk">
+      {menu && (
         <button
-          aria-label="收起导航"
-          className="veil"
-          onClick={() => setMobile(false)}
+          className="mask"
+          onClick={() => show(false)}
+          aria-label="关闭导航"
         />
       )}
-      <aside>
+      <aside className={menu ? "shown" : ""}>
         <div className="brand">
-          <span className="logo" />
+          <Orbit />
           科普编导
-          <button
-            aria-label="关闭侧栏"
-            className="icon only-mobile"
-            onClick={() => setMobile(false)}
-          >
-            <X />
-          </button>
         </div>
-        <button className="create" onClick={start} disabled={busy}>
+        <button className="primary new" onClick={() => open()}>
           <Plus />
           新建创作
         </button>
-        <div className="nav-title">
-          <span>
-            <History />
-            最近创作
-          </span>
-          <button
-            aria-label="搜索创作"
-            className="icon"
-            onClick={() => {
-              setQuery("");
-              setModal("search");
-            }}
-          >
-            <Search />
-          </button>
-        </div>
-        <div className="history">
-          {list.length ? (
-            rows(list)
-          ) : (
-            <div className="empty">
-              {offline ? "暂时无法读取记录" : "还没有创作记录"}
-            </div>
-          )}
-        </div>
-        <div className="aside-footer">
-          <button className="guide" onClick={() => setModal("guide")}>
-            <CircleHelp />
-            使用指南
-          </button>
-          <div className="storage">
-            <span className="store-icon">
-              <Database />
-            </span>
-            <div>
-              <b>本地工作区</b>
-              <small>{offline ? "连接中断" : "数据保存在这台电脑"}</small>
-            </div>
-          </div>
-        </div>
+        <div className="caption">最近创作</div>
+        <nav>
+          {list.map((x) => (
+            <button
+              className={s?.id === x.id ? "current" : ""}
+              key={x.id}
+              onClick={() => open(x.id)}
+            >
+              <span>{x.title || "未命名"}</span>
+              <small>
+                {x.job ? "处理中" : stages[x.stage]} ·{" "}
+                {new Date(x.updated).toLocaleDateString("zh-CN")}
+              </small>
+            </button>
+          ))}
+          {!list.length && <small>保存后可以在这里继续</small>}
+        </nav>
+        <footer>
+          <span className="dot" />
+          本机测试 · Codex 账号
+          <br />
+          <small>仅使用账号额度，额度不足即停</small>
+        </footer>
       </aside>
       <main>
         <header>
           <button
-            aria-label="切换侧栏"
-            className="icon"
-            onClick={() =>
-              matchMedia("(max-width: 800px)").matches
-                ? setMobile(!mobile)
-                : setCollapsed(!collapsed)
-            }
+            className="mobile"
+            onClick={() => show(true)}
+            aria-label="打开导航"
           >
             <PanelLeft />
           </button>
-          <span className="bar" />
-          {active ? (
-            <button
-              className="flat"
-              onClick={() => {
-                current.current++;
-                setReused(false);
-                address();
-                setActive(null);
-                setProblem("");
-              }}
-            >
-              <ChevronLeft />
-              回到工作台
-            </button>
-          ) : (
-            <span className="crumb">创作工作台</span>
-          )}
-          <button className="account" onClick={() => setModal("guide")}>
-            <i className={offline ? "down" : ""} />
-            {offline ? "服务未连接" : "本机内测"}
-            <span className="bar" />
-            Codex
-          </button>
-        </header>
-        {offline && (
-          <div className="warning">
-            无法连接本地服务 <button onClick={refresh}>重新连接</button>
-          </div>
-        )}
-        <div className="workspace">
-          {problem && !modal && (
-            <p className="warning" role="alert">
-              {problem}
-            </p>
-          )}
-          {active && reused && (
-            <p className="cache" role="status">
-              已打开相同内容的历史结果，本次没有调用模型。
-            </p>
-          )}
-          {active ? (
-            <Group
-              key={active.id}
-              item={active}
-              choose={decide}
-              research={(v, i) => submit(false, v, i)}
-              open={open}
-              changed={(d) => {
-                setActive((prev) => (prev?.id === d.id ? d : prev));
-                setReused(false);
-                refresh();
-              }}
-              busy={busy}
-              edit={(v, m) =>
-                compose(
-                  v,
-                  m,
-                  active.instruction,
-                  active.status === "accepted" ? null : active.line,
-                )
-              }
-            />
-          ) : (
+          <span>创作工作台</span>
+          {s && (
             <>
-              <section className="hero">
-                <div className="orbit" aria-hidden />
-                <div className="hero-copy">
-                  <h1>
-                    这期，想讲点<span>什么</span>？
-                  </h1>
-                  <p>选题 → 调研与拆解 → 确认结构 → 逐字稿与分镜</p>
-                </div>
-              </section>
-              <section className="composer">
-                <textarea
-                  ref={box}
-                  maxLength={18000}
-                  aria-label="创作内容"
-                  value={value}
-                  placeholder="例如：为什么雪是白色的？给小学生讲，2 分钟。"
-                  onChange={(e) => {
-                    setValue(e.target.value);
-                    setLine(null);
-                    setProblem("");
-                  }}
-                  onKeyDown={(e) => {
-                    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") send();
-                  }}
-                />
-                <div className="tools">
-                  {selector(false)}
-                  <div className="flex items-center gap-2">
-                    {!isSave && (
-                      <button
-                        className="flat save"
-                        onClick={() => submit(true)}
-                        disabled={busy}
-                      >
-                        <Bookmark />
-                        仅保存
-                      </button>
-                    )}
-                    <button className="primary" disabled={busy} onClick={send}>
-                      {isSave
-                        ? "仅保存"
-                        : found === "research"
-                          ? "调研选题"
-                          : modes[found]}
-                      {isSave ? <Bookmark /> : <ArrowRight />}
-                    </button>
-                  </div>
-                </div>
-              </section>
-              {value.trim() && (
-                <div className="hint">
-                  <LockKeyhole />
-                  {isSave
-                    ? "只在本机保存，不调用模型。"
-                    : found === "research"
-                      ? "将先调研公开资料，拆解讲法，给你一份可改的大纲。确认结构前不写稿。"
-                      : "将按「" + modes[found] + "」处理，发送前可确认范围。"}
-                  <span>{value.length} / 18000</span>
-                </div>
-              )}
-              {!value.trim() && (
-                <section className="starts">
-                  <div className="section-head">
-                    <h2>试试这些灵感</h2>
-                    <button
-                      className="flat"
-                      onClick={() =>
-                        setExample((example + 1) % examples.length)
-                      }
-                    >
-                      <RefreshCw />
-                      换一组
-                    </button>
-                  </div>
-                  <div className="cards">
-                    {entries.map((kind, i) => (
-                      <button
-                        className="sample"
-                        key={i}
-                        onClick={() => compose(examples[example][i], kind)}
-                      >
-                        <div
-                          className="illustration"
-                          style={{
-                            backgroundImage:
-                              "url(/" +
-                              ["idea", "topic", "rewrite"][i] +
-                              ".svg)",
-                          }}
-                        />
-                        <ArrowUpRight className="arr" />
-                        <h3>
-                          {
-                            [
-                              ["大脑与记忆", "太空实验", "身边的气味"],
-                              ["看不见的空气", "声音的秘密", "旅行冷知识"],
-                              ["气味与记忆", "白昼的月亮", "海洋之谜"],
-                            ][example][i]
-                          }
-                        </h3>
-                        <p>{examples[example][i]}</p>
-                      </button>
-                    ))}
-                  </div>
-                </section>
-              )}
+              {" "}
+              / <b>{getTitle(s)}</b>
             </>
           )}
-        </div>
-      </main>
-      {modal === "guide" && (
-        <Dialog title="科普编导使用指南" close={() => setModal(null)}>
-          <div className="help">
-            <BookOpen />
-            <div>
-              <b>从你手头的文字开始</b>
-              <p>
-                只有想法就先选角度，题目已定就开始调研。调研页会列出依据、讲法和可调整的结构。每段时长都可编辑。
-              </p>
+          <small>{waiting ? "保存中" : s ? "已存至本机" : "本地工作区"}</small>
+        </header>
+        <article className={!s || s.stage === "input" ? "start" : ""}>
+          {s && s.stage !== "input" && (
+            <div className="rail">
+              {(s.stage === "reference"
+                ? ["choose", "reference"]
+                : s.chapters.length === 0 && s.stage === "draft"
+                  ? ["choose", "draft"]
+                  : ["choose", "outline", "evidence", "draft"]
+              ).map((k, i) => (
+                <span key={k} className={s.stage === k ? "here" : ""}>
+                  {i + 1}　{stages[k]}
+                </span>
+              ))}
             </div>
-          </div>
-          <div className="help">
-            <LockKeyhole />
-            <div>
-              <b>由你确认结构</b>
-              <p>
-                只有「确认结构并写稿」才会提交写稿任务。相同请求优先打开历史进度。保存结构、查看来源和重开项目不消耗模型额度。
-              </p>
-            </div>
-          </div>
-          <div className="help">
-            <Clock3 />
-            <div>
-              <b>从最近创作中继续</b>
-              <p>
-                重新打开已保存的记录无需调用模型。采纳、放弃或重新编辑都保留原稿。此版仅支持文字，未提交的输入刷新后会丢失。
-              </p>
-            </div>
-          </div>
-        </Dialog>
-      )}
-      {modal === "reset" && (
-        <Dialog title="新建创作？" close={() => setModal(null)}>
-          <p>当前输入尚未提交。你可以先返回并点击「仅保存」。</p>
-          <div className="buttons">
-            <button className="alt" onClick={() => setModal(null)}>
-              返回
-            </button>
-            <button className="primary" onClick={() => compose()}>
-              清空并新建
-            </button>
-          </div>
-        </Dialog>
-      )}
-      {modal === "search" && (
-        <Dialog title="查找最近创作" close={() => setModal(null)}>
-          <input
-            className="field"
-            autoFocus
-            placeholder="输入标题中的关键词"
-            aria-label="搜索标题"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          {list.some((d) => d.title.includes(query)) ? (
-            rows(list.filter((d) => d.title.includes(query)))
-          ) : (
-            <p>暂无匹配记录</p>
           )}
-        </Dialog>
+          {(error || s?.error) && (
+            <div role="alert">
+              {error || s?.error}{" "}
+              <button onClick={() => open(s?.id, false)}>重新读取</button>
+            </div>
+          )}
+          {s?.job && (
+            <div className="running">
+              <LoaderCircle />
+              {jobs[s.job]}
+              <small>可离开本页，完成后自动保存</small>
+            </div>
+          )}
+          <fieldset
+            disabled={waiting || (!!s?.job && s.stage !== "draft")}
+            key={key}
+          >
+            {!s || s.stage === "input" ? (
+              <Input text={s?.text || ""} act={act} />
+            ) : s.stage === "choose" ? (
+              <Choose s={s} act={act} />
+            ) : s.stage === "reference" ? (
+              <>
+                <h1>这条视频怎么讲</h1>
+                <div className="paper">
+                  <h3>{s.breakdown?.technique}</h3>
+                  {s.breakdown?.steps.map((t, i) => (
+                    <p key={i}>
+                      {i + 1}. {t}
+                    </p>
+                  ))}
+                  <blockquote>{s.breakdown?.reusable}</blockquote>
+                  <button onClick={() => act("back")}>返回</button>{" "}
+                  <button className="primary" onClick={() => act("reuse")}>
+                    只借讲法，另起选题
+                  </button>
+                </div>
+              </>
+            ) : s.stage === "draft" ? (
+              <Draft s={s} act={act} />
+            ) : (
+              <Outline s={s} act={act} />
+            )}
+          </fieldset>
+          {s && s.runs.length > 0 && (
+            <details className="log">
+              <summary>调用记录 · {s.runs.length} 次</summary>
+              {s.runs.map((r, i) => (
+                <p key={i}>
+                  {jobs[r.task]} · {r.ok ? "完成" : "未完成"} ·{" "}
+                  {r.duration || 0}s · 输入 {r.input_tokens ?? "—"} / 缓存{" "}
+                  {r.cached_input_tokens ?? "—"} / 输出 {r.output_tokens ?? "—"}{" "}
+                  tokens {r.searches ? "· 联网 " + r.searches + " 次" : ""}
+                </p>
+              ))}
+            </details>
+          )}
+        </article>
+      </main>
+    </div>
+  );
+}
+function Input({ text, act }: { text: string; act: Props["act"] }) {
+  const [v, set] = useState(text),
+    [err, error] = useState("");
+  return (
+    <>
+      <div className="hero">
+        <div>
+          <div className="eyebrow">SCIENCE　/　STUDIO</div>
+          <h1>{text ? "继续这期创作" : "这期，想讲点什么？"}</h1>
+          <p>一句想法、一份大纲，或者一篇想打磨的旧稿。</p>
+        </div>
+        <svg
+          width="164"
+          height="118"
+          viewBox="0 0 164 118"
+          fill="none"
+          aria-hidden
+        >
+          <circle cx="86" cy="58" r="40" fill="#dc643e" />
+          <g stroke="#373a34" strokeWidth="1.6">
+            <ellipse
+              cx="86"
+              cy="58"
+              rx="78"
+              ry="16"
+              transform="rotate(-28 86 58)"
+            />
+            <path d="M17 35h14m-7-7v14M134 89h18m-9-9v18M123 9h10m-5-5v10" />
+            <circle cx="39" cy="87" r="4" fill="#fbf9f3" />
+          </g>
+          <path
+            d="M60 44Q72 24 94 25"
+            stroke="#f99f77"
+            strokeWidth="3"
+            strokeLinecap="round"
+          />
+        </svg>
+      </div>
+      <section className="composer">
+        <textarea
+          aria-label="创作素材"
+          maxLength={30000}
+          autoFocus
+          value={v}
+          onChange={(e) => set(e.target.value)}
+          placeholder="比如，为什么空间站里的人会飘起来？我想讲给初中生听。"
+        />
+        <div className="bar">
+          <label className="upload">
+            <Paperclip />
+            导入文件
+            <input
+              type="file"
+              hidden
+              accept=".txt,.srt,.vtt,.md,.docx,.mp4,.mov"
+              onChange={async (e) => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                if (f)
+                  try {
+                    if (/\.(mov|mp4)$/i.test(f.name)) {
+                      error("正在本机提取字幕…");
+                      const content = await subtitles(f);
+                      if (content.length > 30000)
+                        throw Error("字幕超过三万字，请分段导入。");
+                      set(content);
+                      error("");
+                      return;
+                    }
+                    if (f.size > 3000000) throw Error("文件不能超过 3 MB");
+                    const t = f.name.toLowerCase().endsWith(".docx")
+                      ? (
+                          await api("/import/docx", {
+                            content: await new Promise((resolve) => {
+                              const reader = new FileReader();
+                              reader.onload = () =>
+                                resolve(String(reader.result).split(",")[1]);
+                              reader.readAsDataURL(f);
+                            }),
+                          })
+                        ).text
+                      : await f.text();
+                    if (t.length > 30000)
+                      throw Error("请分段导入，每次最多三万字。");
+                    set(t);
+                    error("");
+                  } catch (x) {
+                    error((x as Error).message);
+                  }
+              }}
+            />
+          </label>
+          <small>{v.length} 字</small>
+          <div className="spacer" />
+          <button
+            disabled={!v.trim() || (!!text && text === v)}
+            onClick={() => act(text ? "store" : "local", { text: v })}
+          >
+            仅保存
+          </button>
+          <button
+            className="primary"
+            disabled={!v.trim()}
+            onClick={() => act("intent", { text: v })}
+          >
+            分析意图 <ArrowRight />
+          </button>
+        </div>
+      </section>
+      {/^https:\/\/\S+$/.test(v.trim()) && (
+        <p>
+          <button
+            onClick={async () => {
+              try {
+                error("正在读取公开网页…");
+                const out = await api("/import/link", { url: v.trim() });
+                set(out.text);
+                error(
+                  out.trimmed
+                    ? "仅提取前三万字，请检查正文。"
+                    : "已读取网页，请检查正文后再发送。",
+                );
+              } catch (e) {
+                error((e as Error).message);
+              }
+            }}
+          >
+            读取公开链接正文
+          </button>{" "}
+          仅访问该网页，不调用模型
+        </p>
       )}
-      {modal === "confirm" && (
-        <Dialog title="确认这次创作" close={() => !busy && setModal(null)}>
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            {selector(true)}
-            <span className="muted">
-              {mode === "auto" ? "建议 · " + modes[found] : "可以切换处理方式"}
-            </span>
+      {err && <p>{err}</p>}
+      <small>
+        支持 Word、文本、公开网页、字幕和带文本字幕的 MP4 /
+        MOV。仅保存不调用模型，分析只发送文字。
+      </small>
+      <details>
+        <summary>已有大纲或旧稿？手动选任务，跳过意图分析</summary>
+        <div className="bar">
+          {[
+            ["create", "自定选题"],
+            ["outline", "沿用大纲"],
+            ["review", "审旧稿或选段"],
+            ["reference", "拆讲法"],
+          ].map(([mode, label]) => (
+            <button
+              disabled={!v.trim()}
+              key={mode}
+              onClick={() => act("manual", { mode, text: v })}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </details>
+      <div className="roles">
+        {[
+          [<Feather key="i" />, "内容编导", "选题、结构与逐字稿"],
+          [<FileSearch key="i" />, "资料核查", "查原文，标明证据边界"],
+          [<BookOpenCheck key="i" />, "独立审稿", "逐句批注，由你决定修改"],
+        ].map(([i, k, t]) => (
+          <div key={String(k)}>
+            {i}
+            <strong>{k}</strong>
+            <small>{t}</small>
           </div>
-          {found === "rewrite" && (
+        ))}
+      </div>
+    </>
+  );
+}
+function Choose({ s, act }: Props) {
+  const [mode, select] = useState(s.mode),
+    [brief, set] = useState(s.brief),
+    [reply, answer] = useState("");
+  const create = ["create", "outline"].includes(mode),
+    payload = { brief, mode };
+  const labels: Record<string, string> = {
+    create: "新写一期",
+    outline: "沿用大纲",
+    review: "只审旧稿",
+    improve: "优化旧稿",
+    reference: "拆解讲法",
+  };
+  function field(k: keyof typeof brief, label: string, placeholder = "") {
+    return (
+      <label>
+        {label}
+        <input
+          list={
+            k === "platform"
+              ? "channels"
+              : k === "seconds"
+                ? "durations"
+                : undefined
+          }
+          placeholder={placeholder}
+          type={typeof brief[k] === "number" ? "number" : "text"}
+          value={brief[k] || ""}
+          onChange={(e) =>
+            set({
+              ...brief,
+              [k]:
+                typeof brief[k] === "number"
+                  ? Number(e.target.value)
+                  : e.target.value,
+            })
+          }
+        />
+      </label>
+    );
+  }
+  return (
+    <>
+      <h1>先确定这期怎么讲</h1>
+      <p>{s.intent?.summary || "选择你要做的事情"}</p>
+      <div className="bar modes">
+        {Object.entries(labels).map(([k, t]) => (
+          <button
+            key={k}
+            className={mode === k ? "active" : ""}
+            onClick={() => select(k)}
+          >
+            {t}
+          </button>
+        ))}
+      </div>
+      <details>
+        <summary>查看输入素材</summary>
+        <p className="raw">{s.text || "只复用讲法，不带入参考片事实。"}</p>
+      </details>
+      {mode === "clarify" ? (
+        <section className="paper">
+          <h3>{s.intent?.question}</h3>
+          <input value={reply} onChange={(e) => answer(e.target.value)} />
+          <button
+            disabled={!reply.trim()}
+            onClick={() => act("intent", { text: s.text + "\n" + reply })}
+          >
+            补充后分析
+          </button>
+        </section>
+      ) : (
+        <>
+          {create && (
             <>
-              <label>
-                修改范围
-                <select
-                  className="field"
-                  value={line ?? -1}
-                  onChange={(e) =>
-                    setLine(+e.target.value === -1 ? null : +e.target.value)
+              <div className="options">
+                {s.intent?.options.map((o, i) => (
+                  <button
+                    key={i}
+                    className={
+                      brief.title === o.title && brief.angle === o.angle
+                        ? "active"
+                        : ""
+                    }
+                    onClick={() =>
+                      set({ ...brief, title: o.title, angle: o.angle })
+                    }
+                  >
+                    <strong>{o.title}</strong>
+                    <span>{o.angle}</span>
+                    <small>开场试想 · {o.hook}</small>
+                  </button>
+                ))}
+              </div>
+              <section className="paper">
+                {field("title", "本期标题", "写下确定的选题或标题")}
+                <label>
+                  讲法
+                  <textarea
+                    rows={2}
+                    value={brief.angle}
+                    onChange={(e) => set({ ...brief, angle: e.target.value })}
+                  />
+                </label>
+              </section>
+            </>
+          )}
+          {mode !== "reference" && (
+            <section className="paper">
+              <datalist id="channels">
+                {["B站", "抖音", "小红书", "视频号", "YouTube"].map((x) => (
+                  <option value={x} key={x} />
+                ))}
+              </datalist>
+              <datalist id="durations">
+                {[30, 60, 90, 120, 180, 300, 600].map((x) => (
+                  <option value={x} key={x} />
+                ))}
+              </datalist>
+              <div className="grid">
+                {field("platform", "发布平台", "如 B站、抖音")}
+                {field("seconds", "时长（秒）")}
+                {field("audience", "目标观众", "如 初中生")}
+                {field("goal", "看完希望观众明白什么", "如 理解自由落体")}
+              </div>
+              <details>
+                <summary>我的表达习惯 · {brief.speed} 字 / 分</summary>
+                {field("speed", "语速（字 / 分）")}
+                {field("style", "称呼、术语、禁用词等")}
+                <button
+                  onClick={() =>
+                    localStorage.setItem(
+                      "author",
+                      JSON.stringify({
+                        style: brief.style,
+                        speed: brief.speed,
+                      }),
+                    )
                   }
                 >
-                  <option value={-1}>完整稿件</option>
-                  {parts.map(
-                    (p, i) =>
-                      p.trim() && (
-                        <option key={i} value={i}>
-                          第 {i + 1} 段 · {p.slice(0, 18)}
-                        </option>
-                      ),
-                  )}
-                </select>
-              </label>
-              <label>
-                修改要求
-                <textarea
-                  className="field"
-                  placeholder="例如，只改第一句，保留其他内容"
-                  maxLength={500}
-                  value={instruction}
-                  onChange={(e) => setInstruction(e.target.value)}
-                />
-              </label>
-            </>
+                  记在本浏览器
+                </button>{" "}
+                <button
+                  onClick={() =>
+                    set({
+                      ...brief,
+                      ...JSON.parse(localStorage.getItem("author") || "{}"),
+                    })
+                  }
+                >
+                  使用已存习惯
+                </button>{" "}
+                <button onClick={() => localStorage.removeItem("author")}>
+                  清除记忆
+                </button>
+              </details>
+            </section>
           )}
-          <div>
-            <b>{isSave ? "保存到本机" : "将发送给 Codex 的正文"}</b>
-            <div className="excerpt">
-              {found === "rewrite" && line !== null ? parts[line] : value}
-            </div>
-          </div>
-          <small>
-            {isSave
-              ? "不会调用模型。"
-              : (found === "rewrite"
-                  ? "仅发送以上正文和修改要求。"
-                  : found === "research"
-                    ? "授权 Codex 用以上选题的关键词检索公开网页。请删去私密内容。此次只调研、拆解和拟大纲，不写稿。"
-                    : "仅发送以上正文和任务类型，不联网检索。") +
-                "使用现有账号额度，无自动付费切换。原文保留在本机。"}
-          </small>
-          {problem && (
-            <p role="alert" className="warning">
-              {problem}
-            </p>
-          )}
-          <div className="buttons">
-            <button
-              className="alt"
-              disabled={busy}
-              onClick={() => setModal(null)}
-            >
-              返回修改
-            </button>
+          <div className="bar">
+            <button onClick={() => act("choose", payload)}>保存选择</button>
+            <div className="spacer" />
+            {!create && mode !== "reference" && (
+              <button onClick={() => act("import", payload)}>
+                先选段，不审全文
+              </button>
+            )}
             <button
               className="primary"
-              disabled={busy}
-              onClick={() => submit(isSave)}
+              onClick={() =>
+                act(
+                  create
+                    ? "plan"
+                    : mode === "reference"
+                      ? "reference"
+                      : "critique",
+                  payload,
+                )
+              }
             >
-              {isSave
-                ? "仅保存"
-                : found === "research"
-                  ? "确认联网调研"
-                  : "确认发送"}
+              {create
+                ? "确认选题，拟结构"
+                : mode === "reference"
+                  ? "只拆解讲法"
+                  : mode === "improve"
+                    ? "先审稿，给优化建议"
+                    : "独立审全文"}{" "}
               <ArrowRight />
             </button>
           </div>
-        </Dialog>
+        </>
       )}
-    </div>
+    </>
+  );
+}
+
+function Outline({ s, act }: Props) {
+  const final = s.stage === "evidence";
+  const [chapters, set] = useState(s.chapters),
+    [ids, pick] = useState(s.findings.filter((f) => f.adopt).map((f) => f.id));
+  const total = chapters.reduce((a, b) => a + b.seconds, 0);
+  function edit(i: number, data: Partial<Chapter>) {
+    set(chapters.map((c, n) => (i === n ? { ...c, ...data } : c)));
+  }
+  function move(i: number, k: number) {
+    const a = [...chapters];
+    a.splice(k, 0, ...a.splice(i, 1));
+    set(a);
+  }
+  return (
+    <>
+      <h1>{final ? "核对资料，定下最终大纲" : "这期分几段讲？"}</h1>
+      <p>
+        {s.brief.title} · {s.brief.audience} · {s.brief.platform}
+      </p>
+      {final && (
+        <>
+          <p>
+            已选 {ids.length} / {s.findings.length}{" "}
+            项。请对照原文调整下方大纲，未选结论不会作为写稿证据。
+          </p>
+          {s.findings.map((f) => (
+            <section className="paper" key={f.id}>
+              <Evidence f={f} />
+              {["支持", "部分支持"].includes(f.status) && f.safe_claim && (
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={ids.includes(f.id)}
+                    onChange={() => pick(toggle(ids, f.id))}
+                  />
+                  采纳限定后的说法
+                </label>
+              )}
+            </section>
+          ))}
+          <div className="bar">
+            <h2>最终大纲</h2>
+            <div className="spacer" />
+            <button
+              disabled={!ids.length}
+              onClick={() => act("refine", { ids, chapters })}
+            >
+              让编导按所选证据调整大纲
+            </button>
+            {s.beforeRefine && (
+              <button onClick={() => set(s.beforeRefine!)}>
+                还原调整前版本
+              </button>
+            )}
+          </div>
+          <small>可直接编辑。请逐章检查后再确认写稿。</small>
+        </>
+      )}
+      <p>
+        预计 {total} 秒 / 目标 {s.brief.seconds} 秒 · 约{" "}
+        {Math.round((total * s.brief.speed) / 60)} 字
+      </p>
+      {chapters.map((c, i) => (
+        <section key={i} className="paper chapter">
+          <div className="bar">
+            <b>{String(i + 1).padStart(2, "0")}</b>
+            <input
+              aria-label="章标题"
+              value={c.title}
+              onChange={(e) => edit(i, { title: e.target.value })}
+            />
+            <input
+              type="number"
+              aria-label="秒数"
+              value={c.seconds || ""}
+              onChange={(e) => edit(i, { seconds: +e.target.value })}
+            />
+            秒
+            {!final && (
+              <>
+                <button
+                  aria-label="上移"
+                  disabled={!i}
+                  onClick={() => move(i, i - 1)}
+                >
+                  <ArrowUp />
+                </button>
+                <button
+                  aria-label="下移"
+                  disabled={i === chapters.length - 1}
+                  onClick={() => move(i, i + 1)}
+                >
+                  <ArrowDown />
+                </button>
+                <button
+                  aria-label="删章"
+                  disabled={chapters.length === 1}
+                  onClick={() => set(chapters.filter((_, n) => n !== i))}
+                >
+                  <Trash2 />
+                </button>
+              </>
+            )}
+          </div>
+          {final &&
+            s.findings
+              .filter((f) => f.chapter === i + 1)
+              .map((f) => (
+                <p className={ids.includes(f.id) ? "good" : "bad"} key={f.id}>
+                  源 {f.id} ·{" "}
+                  {ids.includes(f.id)
+                    ? f.safe_claim
+                    : "此项未采纳，请移除相关断言或改成提问。"}
+                </p>
+              ))}
+          <label>
+            目的
+            <input
+              value={c.purpose}
+              onChange={(e) => edit(i, { purpose: e.target.value })}
+            />
+          </label>
+          <label>
+            讲什么
+            <textarea
+              rows={3}
+              value={c.content}
+              onChange={(e) => edit(i, { content: e.target.value })}
+            />
+          </label>
+          <label>
+            转场
+            <input
+              value={c.bridge}
+              onChange={(e) => edit(i, { bridge: e.target.value })}
+            />
+          </label>
+          {!final ? (
+            <label>
+              公开核查问题 · 每行一个
+              <textarea
+                rows={2}
+                value={c.questions.join("\n")}
+                onChange={(e) =>
+                  edit(i, { questions: e.target.value.split("\n") })
+                }
+              />
+            </label>
+          ) : (
+            JSON.stringify(s.approved?.[i]) !== JSON.stringify(c) && (
+              <details>
+                <summary>对照调研前结构</summary>
+                <p>
+                  {s.approved?.[i].title} · {s.approved?.[i].purpose} ·{" "}
+                  {s.approved?.[i].content} · {s.approved?.[i].bridge}
+                </p>
+              </details>
+            )
+          )}
+        </section>
+      ))}
+      {!final && (
+        <button
+          onClick={() =>
+            set([
+              ...chapters,
+              {
+                title: "",
+                content: "",
+                purpose: "",
+                questions: [],
+                seconds: 15,
+                bridge: "",
+              },
+            ])
+          }
+        >
+          <Plus />
+          加一章
+        </button>
+      )}
+      <p>
+        {final
+          ? "确认后分两次调用，编导先写稿，保存后由独立审稿检查。"
+          : "仅把列出的问题发给资料核查并公开检索。请删去隐私信息。"}
+      </p>
+      <div className="bar">
+        <button onClick={() => act("back", { chapters })}>
+          {final ? "返回调整问题" : "返回定位"}
+        </button>
+        <button onClick={() => act("save", { chapters, ids })}>保存</button>
+        <div className="spacer" />
+        <button
+          className="primary"
+          disabled={final && !ids.length}
+          onClick={() => act(final ? "write" : "check", { chapters, ids })}
+        >
+          <Check />
+          {final ? "确认最终大纲，写稿并审稿" : "按这份结构查资料"}
+        </button>
+      </div>
+    </>
   );
 }

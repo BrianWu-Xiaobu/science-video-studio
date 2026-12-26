@@ -1,0 +1,438 @@
+"""Author-controlled workflow. Model output is never an authorization."""
+
+from copy import deepcopy
+from datetime import datetime
+import re
+from pydantic import BaseModel, Field
+from .agents import Plan, ask
+from .sources import verify
+
+
+class Brief(BaseModel):
+    title: str = Field(default="", max_length=300)
+    angle: str = Field(default="", max_length=800)
+    platform: str = Field(default="", max_length=100)
+    audience: str = Field(default="", max_length=180)
+    goal: str = Field(default="", max_length=400)
+    seconds: int = Field(default=120, ge=10, le=1200)
+    style: str = Field(default="", max_length=1200)
+    speed: int = Field(default=250, ge=80, le=450)
+
+
+def require(ok, msg="当前步骤不允许此操作，请刷新后继续。"):
+    if not ok:
+        raise ValueError(msg)
+
+
+def initial(text):
+    require(
+        isinstance(text, str) and text.strip() and len(text) <= 30000,
+        "请提供 1 到 30000 字的内容。",
+    )
+    return dict(
+        text=text,
+        stage="input",
+        brief=Brief().model_dump(),
+        mode="create",
+        chapters=[],
+        findings=[],
+        lines=[],
+        history=[],
+        runs=[],
+        error="",
+        preview=[],
+        review=None,
+        locks={},
+        ignored=[],
+        pack=None,
+    )
+
+
+def snapshot(s, label):
+    s["history"].append(
+        dict(
+            label=label,
+            time=datetime.now().strftime("%m-%d %H:%M"),
+            lines=deepcopy(s["lines"]),
+        )
+    )
+
+
+def chosen(s):
+    return [f for f in s["findings"] if f["adopt"]]
+
+
+def valid(f):
+    return (
+        f["status"] in ("支持", "部分支持")
+        and f["safe_claim"]
+        and any(a["verified"] for a in f["sources"])
+    )
+
+
+def set_plan(s, p):
+    chapters = Plan.model_validate({"chapters": p["chapters"]}).model_dump()["chapters"]
+    require(
+        1 <= len(chapters) <= 20
+        and all(
+            c["title"] and c["content"] and 0 < c["seconds"] <= 1200 for c in chapters
+        ),
+        "请补齐每章标题、内容和秒数。",
+    )
+    s["chapters"] = chapters
+
+
+def questions(s):
+    return [
+        dict(chapter=i + 1, question=q)
+        for i, c in enumerate(s["chapters"])
+        for q in c["questions"]
+        if q.strip()
+    ]
+
+
+def selection(s, p):
+    ids = p["ids"]
+    require(
+        isinstance(ids, list)
+        and all(isinstance(i, int) and 1 <= i <= len(s["lines"]) for i in ids),
+        "选段无效。",
+    )
+    return sorted(set(ids))
+
+
+def change(s, edits, label):
+    require(edits, "没有可应用的改动。")
+    for e in edits:
+        i = e["line"]
+        line = s["lines"][i - 1]
+        t = e["text"]
+        require(
+            isinstance(t, str) and t.strip() and len(t) <= 6000 and t != line["text"],
+            "请填写新的句子。",
+        )
+        require(s["locks"].get(str(i), "") in t, "请先解锁要修改的文字。")
+        line.update(text=t, refs=[], pending=True)
+    snapshot(s, label)
+    s.update(review=None, preview=[], ignored=[], pack=None)
+
+
+def command(s, action, p):
+    stage = s["stage"]
+    s["error"] = ""
+    if action == "store" and stage == "input":
+        s["text"] = initial(p["text"])["text"]
+        return
+    if action == "manual" and stage == "input":
+        s["text"] = initial(p["text"])["text"]
+        require(p["mode"] in ("create", "review", "reference", "outline"))
+        s.update(mode=p["mode"], stage="choose")
+        return
+    if action == "intent" and stage in ("input", "choose"):
+        s["text"] = initial(p["text"])["text"]
+        return action
+    if action in ("choose", "plan", "reference", "import", "critique") and stage in (
+        "input",
+        "choose",
+    ):
+        s["mode"] = p["mode"]
+        require(s["mode"] in ("create", "outline", "reference", "improve", "review"))
+        s["brief"] = Brief.model_validate(p["brief"]).model_dump()
+        s["stage"] = "choose"
+        if action == "choose":
+            return
+        if action == "reference":
+            require(s["mode"] == "reference")
+            return action
+        if action == "plan":
+            require(
+                s["mode"] in ("create", "outline")
+                and all(
+                    s["brief"][k].strip()
+                    for k in ("title", "platform", "audience", "goal")
+                ),
+                "请填写标题、平台、受众和目标。",
+            )
+            return action
+        require(s["mode"] in ("review", "improve"))
+        s["stage"] = "draft"
+        s["lines"] = [
+            dict(chapter=1, text=t, kind="原稿", refs=[], visual="")
+            for t in re.split(r"(?<=\n)|(?<=[。！？])(?=[^”’\n])", s["text"])
+            if t
+        ]
+        require(len(s["lines"]) <= 800, "原稿过长，请分段审稿。")
+        snapshot(s, "导入原稿")
+        if action == "critique":
+            s["scope"] = []
+            return "review"
+        return
+    if action == "reuse" and stage == "reference":
+        s.update(
+            stage="choose",
+            mode="create",
+            text="",
+            intent=None,
+            brief={**s["brief"], "angle": s["breakdown"]["reusable"][:800]},
+        )
+        return
+    if action == "back" and stage in ("evidence", "outline", "reference"):
+        if "chapters" in p:
+            set_plan(s, p)
+        s["stage"] = "outline" if stage == "evidence" else "choose"
+        return
+    if action in ("save", "check", "write", "refine") and stage in (
+        "outline",
+        "evidence",
+    ):
+        set_plan(s, p)
+        if stage == "outline":
+            if action == "save":
+                return
+            require(action == "check")
+            qs = questions(s)
+            require(1 <= len(qs) <= 12, "请列出 1 到 12 个公开核查问题。")
+            s.update(queries=qs, approved=deepcopy(s["chapters"]))
+            return action
+        require(action in ("save", "write", "refine"))
+        require(questions(s) == s["queries"], "核查问题有变化，请返回大纲重新核查。")
+        for f in s["findings"]:
+            f["adopt"] = f["id"] in p["ids"]
+            require(not f["adopt"] or valid(f), "存在不可用的资料。")
+        if action == "save":
+            return
+        require(chosen(s), "没有可采纳的资料，请调整问题后重查。")
+        if action == "refine":
+            return action
+        s["final"] = dict(
+            chapters=deepcopy(s["chapters"]), ids=[f["id"] for f in chosen(s)]
+        )
+        return action
+    require(stage == "draft")
+    if action == "review":
+        s["scope"] = selection(s, p)
+        return action
+    if action == "lock":
+        (i,) = selection(s, p)
+        t = p["text"]
+        require(
+            isinstance(t, str) and t in s["lines"][i - 1]["text"],
+            "锁定内容需与原句一致。",
+        )
+        s["locks"][str(i)] = t
+        s["preview"] = []
+        return
+    if action == "edit":
+        (i,) = selection(s, p)
+        return change(s, [dict(line=i, text=p["text"])], "手动修改")
+    if action in ("patch", "ignore"):
+        require(s["review"] and p["ids"])
+        comments = s["review"]["comments"]
+        require(all(i in range(len(comments)) for i in p["ids"]))
+        if action == "ignore":
+            s["ignored"] = list(set(s["ignored"] + p["ids"]))
+            s["preview"] = []
+            return
+        require(not set(s["ignored"]).intersection(p["ids"]))
+        for i in p["ids"]:
+            n = comments[i]["line"]
+            require(
+                s["locks"].get(str(n)) != s["lines"][n - 1]["text"],
+                "所选句子已整句锁定，请先解锁。",
+            )
+        s["picks"] = p["ids"]
+        return action
+    if action == "accept":
+        return change(s, s["preview"], "采纳修改")
+    if action == "discard":
+        s["preview"] = []
+        return
+    if action == "recheck":
+        ids = selection(s, p)
+        require(1 <= len(ids) <= 8, "每次复核请选 1 到 8 句。")
+        s["queries"] = [
+            dict(
+                line=i,
+                chapter=s["lines"][i - 1]["chapter"],
+                question=s["lines"][i - 1]["text"],
+            )
+            for i in ids
+        ]
+        return action
+    if action == "cite":
+        f = next(f for f in s["findings"] if f["id"] == p["id"])
+        i = f["line"]
+        line = s["lines"][i - 1]
+        require(
+            f["question"] == line["text"] and valid(f) and f["status"] == "支持",
+            "只有支持当前原句的复核资料能够关联。",
+        )
+        f["adopt"] = True
+        line.update(
+            refs=list(set(line["refs"] + [f["id"]])), pending=False, kind="事实"
+        )
+        snapshot(s, "确认复核资料")
+        return
+    if action == "package":
+        return action
+    require(False)
+
+
+def bounds(s):
+    return [{k: f[k] for k in ("id", "safe_claim", "boundary")} for f in chosen(s)]
+
+
+def material(s, task):
+    b = s["brief"]
+    if task in ("reference", "intent"):
+        return {"text": s["text"]}
+    if task == "plan":
+        return {**b, "original": s["text"] if s["mode"] == "outline" else ""}
+    if task in ("check", "recheck"):
+        return [
+            dict(id=i + 1, question=q["question"]) for i, q in enumerate(s["queries"])
+        ]
+    if task == "refine":
+        return {
+            "outline": s["chapters"],
+            "evidence": [
+                dict(
+                    chapter=f["chapter"],
+                    safe_claim=f["safe_claim"],
+                    boundary=f["boundary"],
+                )
+                for f in chosen(s)
+            ],
+        }
+    if task == "write":
+        return {
+            **b,
+            "seconds": sum(c["seconds"] for c in s["final"]["chapters"]),
+            "target": round(
+                sum(c["seconds"] for c in s["final"]["chapters"]) * b["speed"] / 60
+            ),
+            "outline": [
+                {k: v for k, v in c.items() if k != "questions"}
+                for c in s["final"]["chapters"]
+            ],
+            "evidence": bounds(s),
+        }
+    if task == "package":
+        return dict(platform=b["platform"], lines=[l["text"] for l in s["lines"]])
+    if task == "review":
+        ids = s["scope"]
+        lines = [
+            dict(line=i + 1, text=l["text"], refs=l["refs"])
+            for i, l in enumerate(s["lines"])
+            if not ids or i + 1 in ids
+        ]
+        refs = {ref for l in lines for ref in l["refs"]}
+        return dict(
+            audience=b["audience"],
+            style=b["style"],
+            outline=s["chapters"],
+            lines=lines,
+            evidence=[f for f in bounds(s) if f["id"] in refs],
+        )
+    if task == "patch":
+        notes = [s["review"]["comments"][i] for i in s["picks"]]
+        return dict(
+            style=b["style"],
+            notes=notes,
+            lines=[
+                dict(
+                    line=i,
+                    text=s["lines"][i - 1]["text"],
+                    protected=s["locks"].get(str(i), ""),
+                )
+                for i in sorted({n["line"] for n in notes})
+            ],
+            evidence=bounds(s),
+        )
+    raise ValueError()
+
+
+def execute(s, task, metrics):
+    payload = material(s, task)
+    r = ask("check" if task == "recheck" else task, payload, metrics)
+    if task == "intent":
+        b = s["brief"]
+        for key in ("platform", "seconds", "audience", "goal"):
+            if r[key]:
+                b[key] = r[key]
+        b["seconds"] = min(1200, max(10, b["seconds"]))
+        if r["options"]:
+            b.update({k: r["options"][0][k] for k in ("title", "angle")})
+        s.update(stage="choose", intent=r, mode=r["mode"])
+    if task == "reference":
+        s.update(stage="reference", breakdown=r)
+    if task == "plan":
+        set_plan(s, r)
+        s.update(stage="outline", findings=[])
+    if task in ("check", "recheck"):
+        fs = r["findings"]
+        require(
+            sorted(f["question_id"] for f in fs)
+            == list(range(1, len(s["queries"]) + 1)),
+            "核查结果缺项，已保留问题。",
+        )
+        fs.sort(key=lambda f: f["question_id"])
+        if task == "check":
+            s.pop("beforeRefine", None)
+            s.update(findings=[], stage="evidence")
+        for f, q in zip(verify(fs), s["queries"]):
+            f.update(q, id=len(s["findings"]) + 1)
+            if task == "recheck":
+                f["adopt"] = False
+                line = s["lines"][q["line"] - 1]
+                if f["status"] != "支持":
+                    line.update(pending=True, refs=[])
+            s["findings"].append(f)
+    if task == "refine":
+        require(
+            len(r["chapters"]) == len(s["chapters"]), "返回章节缺失，已保留原大纲。"
+        )
+        for c, old in zip(r["chapters"], s["chapters"]):
+            c.update(questions=old["questions"], seconds=old["seconds"])
+        s["beforeRefine"] = s["chapters"]
+        set_plan(s, r)
+    if task == "write":
+        lines = r["lines"]
+        require(
+            sorted(set(l["chapter"] for l in lines))
+            == list(range(1, len(s["chapters"]) + 1))
+            and lines == sorted(lines, key=lambda l: l["chapter"]),
+            "章节未完整覆盖，未采用本次写稿。",
+        )
+        for l in lines:
+            require(
+                l["text"]
+                and set(l["refs"]) <= set(s["final"]["ids"])
+                and (l["kind"] != "事实" or l["refs"]),
+                "发现无依据的事实或错误引用，已拦截本次写稿。",
+            )
+        require(any(l["refs"] for l in lines), "全文缺乏引用，已拦截。")
+        s.update(lines=lines, stage="draft", scope=[])
+        snapshot(s, "初稿")
+        return "review"
+    if task == "review":
+        for n in r["comments"]:
+            i = n["line"]
+            require(
+                1 <= i <= len(s["lines"])
+                and (not s["scope"] or i in s["scope"])
+                and n["quote"]
+                and n["quote"] in s["lines"][i - 1]["text"],
+                "审稿批注无法定位到原文，未覆盖稿件。",
+            )
+        s.update(review=r, ignored=[], preview=[], reviewScope=s["scope"])
+    if task == "patch":
+        require(
+            sorted(e["line"] for e in r["changes"])
+            == [l["line"] for l in payload["lines"]],
+            "修改超出了选中范围，已拦截。",
+        )
+        change(deepcopy(s), r["changes"], "检查")
+        s["preview"] = r["changes"]
+    if task == "package":
+        s["pack"] = r

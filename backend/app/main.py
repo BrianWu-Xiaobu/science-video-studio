@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
+from . import episodes
 from .storage import Draft, open_db
 from .schemas import Input, Decision, Project, Summary, Structure, Research
 from .model import ModelFailure, run_model
@@ -32,6 +33,7 @@ def create_app(folder=None, generate=run_model):
     @asynccontextmanager
     async def lifespan(app):
         app.state.db = open_db(folder)
+        episodes.recover(app.state.db)
         yield
         app.state.db.dispose()
 
@@ -55,7 +57,9 @@ def create_app(folder=None, generate=run_model):
             and not h.get("content-type", "").startswith("application/json")
         ):
             return error(403, "请从工作台提交。")
-        if int(h.get("content-length", "0")) > 160000:
+        if int(h.get("content-length", "0")) > (
+            4100000 if request.url.path == "/api/v1/episodes/import/docx" else 160000
+        ):
             return error(413, "内容太长，请分段处理。")
         try:
             res = await call_next(request)
@@ -264,6 +268,7 @@ def create_app(folder=None, generate=run_model):
             tasks.add_task(process, job.id, data)
             return view
 
+    episodes.bind(app)
     return app
 
 

@@ -54,3 +54,12 @@ def open_db(folder=None):
             )
         )
     return db
+
+
+class Episode(Base):
+    __tablename__ = "episodes"
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    rev: Mapped[int]
+    updated: Mapped[int]
+    job: Mapped[str]
+    state: Mapped[dict] = mapped_column(JSON)

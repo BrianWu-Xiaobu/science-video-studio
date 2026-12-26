@@ -128,6 +128,13 @@ def run_model(data: Input, metrics=None):
         raise ModelFailure("未确认发送。")
     body = prompt(data)
     search = data.mode == "research" and data.web_consent
+    result_type = (
+        Research if search else Manuscript if data.mode == "script" else ModelText
+    )
+    return interpret(data, invoke(result_type, body, search, metrics))
+
+
+def invoke(result_type, body, search, metrics=None):
     m = metrics if metrics is not None else {}
     model = os.getenv("STUDIO_MODEL", "").strip()
     m.update(model=model or "Codex CLI（账号默认）", attempts=0)
@@ -165,17 +172,7 @@ def run_model(data: Input, metrics=None):
         ):
             raise ModelFailure("请先用 ChatGPT 账号登录本机 Codex。不会使用付费 API。")
         schema = Path(directory) / "response.json"
-        schema.write_text(
-            json.dumps(
-                (
-                    Research
-                    if search
-                    else Manuscript
-                    if data.mode == "script"
-                    else ModelText
-                ).model_json_schema()
-            )
-        )
+        schema.write_text(json.dumps(result_type.model_json_schema()))
         args = [
             executable,
             "exec",
@@ -284,4 +281,4 @@ def run_model(data: Input, metrics=None):
                 raise ModelFailure(
                     "这次未取得网页检索记录。已停止，不会用未检索的内容写稿。"
                 )
-        return interpret(data, message)
+        return message
