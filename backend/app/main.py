@@ -54,6 +54,15 @@ def create_app(folder=None, generate=run_model):
     port = os.getenv("STUDIO_PORT", "3000")
     origins = {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
 
+    public = os.getenv("STUDIO_PUBLIC_ORIGIN")
+    if public:
+        from urllib.parse import urlsplit
+
+        u = urlsplit(public)
+        if not u.hostname or u.username is not None or public != "https://" + u.netloc:
+            raise RuntimeError("Expected an HTTPS origin")
+        origins = {public}
+
     @app.middleware("http")
     async def local_only(request: Request, call_next):
         h = request.headers
@@ -61,9 +70,14 @@ def create_app(folder=None, generate=run_model):
         if (
             host not in {"localhost", "127.0.0.1"}
             or h.get("origin") not in {None, *origins}
+            or (
+                public
+                and request.method not in {"GET", "HEAD"}
+                and h.get("origin") != public
+            )
             or h.get("sec-fetch-site") == "cross-site"
         ):
-            return error(403, "请在本机工作台打开。")
+            return error(403, "请从工作台原网址打开。")
         if h.get("x-studio") != "local" or (
             request.method == "POST"
             and not h.get("content-type", "").startswith("application/json")

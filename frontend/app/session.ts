@@ -1,4 +1,10 @@
-export type Account = { workspace: string; suffix: string; model: string };
+import { studioPath } from "./path";
+export type Account = {
+  provider: "openai" | "deepseek";
+  workspace: string;
+  suffix: string;
+  model: string;
+};
 const slot = "studio:access";
 let namespace = "";
 export const scoped = (name: string) => "studio:" + namespace + ":" + name;
@@ -19,7 +25,7 @@ export async function session(
   body?: object,
 ) {
   const before = sessionStorage.getItem(slot);
-  const res = await fetch("/api/v1/session", {
+  const res = await fetch(studioPath + "/api/v1/session", {
     method,
     headers: headers(),
     cache: "no-store",
@@ -33,5 +39,9 @@ export async function session(
   else if (!result.connected && before === sessionStorage.getItem(slot))
     sessionStorage.removeItem(slot);
   if (result.workspace) namespace = result.workspace;
-  return result as Account & { legacy?: boolean; connected?: boolean };
+  return result as Account & {
+    inviteRequired?: boolean;
+    legacy?: boolean;
+    connected?: boolean;
+  };
 }

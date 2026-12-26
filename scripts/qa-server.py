@@ -161,7 +161,7 @@ def fixture_page(url, *, extract=False):
 
 if __name__ == "__main__":
 
-    def fake_validation(key):
+    def fake_validation(key, provider="openai"):
         if not key.startswith("sk-offline-"):
             raise model.ModelFailure("API Key 已失效或填写有误，请重新连接。")
 

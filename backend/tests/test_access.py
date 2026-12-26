@@ -246,3 +246,91 @@ def test_old_projects_require_physical_claim_code(tmp_path, transport):
         assert c.get(ROOT + "/" + pid, headers=b).status_code == 200
         assert c.post(LOGIN, json=dict(key=A, migration=secret)).status_code == 403
         assert c.get(ROOT + "/" + pid, headers=a).status_code == 404
+
+
+def test_hosted_deepseek_flow(tmp_path, monkeypatch):
+    import hashlib
+
+    origin = "https://example.com"
+    monkeypatch.setenv("STUDIO_PUBLIC_ORIGIN", origin)
+    monkeypatch.setenv("STUDIO_INVITE_HASH", hashlib.sha256(b"invite-test").hexdigest())
+    calls = []
+
+    def serve(self, request):
+        calls.append(request.url.path)
+        assert request.url.host == "api.deepseek.com"
+        assert request.headers["authorization"] == "Bearer " + A
+        if request.method == "GET":
+            assert request.url.path == "/models"
+            return httpx.Response(200, json={"data": [{"id": "deepseek-v4-pro"}]})
+        assert request.url.path == "/responses"
+        payload = json.loads(request.content)
+        assert payload["model"] == "deepseek-v4-pro" and "store" not in payload
+        assert payload["text"]["format"]["type"] == "json_schema"
+        if payload["input"] == "quota":
+            return httpx.Response(402, json={})
+        out = []
+        if payload.get("tools"):
+            assert (
+                payload["tools"] == [{"type": "web_search"}]
+                and payload["tool_choice"] == "required"
+            )
+            if payload["input"] != "missing":
+                out.append(
+                    dict(
+                        type="web_search_call",
+                        status="completed",
+                        action={"type": "search"},
+                    )
+                )
+        out.append(
+            dict(
+                type="message",
+                role="assistant",
+                content=[dict(type="output_text", text="{}")],
+            )
+        )
+        return httpx.Response(200, json=dict(output=out, status="completed"))
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", serve)
+    with client(create_app(tmp_path)) as c:
+        assert c.get(LOGIN).json()["inviteRequired"]
+        data = dict(provider="deepseek", key=A, invite="invite-test")
+        assert c.post(LOGIN, json=data).status_code == 403
+        c.headers["Origin"] = "https://unrelated.example"
+        assert c.post(LOGIN, json=data).status_code == 403
+        c.headers["Origin"] = origin
+        assert c.post(LOGIN, json={**data, "invite": "bad"}).status_code == 403
+        assert (
+            c.post(LOGIN, json={**data, "provider": "https://example.com"}).status_code
+            == 422
+        )
+        assert (
+            c.post(LOGIN, json={**data, "key": "sk-proj-" + "a" * 32}).status_code
+            == 422
+        )
+        assert not calls
+        login_data = c.post(LOGIN, json=data).json()
+        assert (
+            login_data["provider"] == "deepseek"
+            and login_data["model"] == "deepseek-v4-pro"
+        )
+        assert A not in str(login_data)
+        session = c.app.state.sessions
+        assert session.start(A)["workspace"] != login_data["workspace"]
+        token = current.set(session.get(login_data["token"]))
+        try:
+            for schema in (
+                agents.Intent,
+                agents.Evidence,
+                agents.Script,
+                agents.Review,
+            ):
+                assert model.invoke(schema, "test", schema is agents.Evidence) == "{}"
+            with pytest.raises(model.ModelFailure, match="检索记录"):
+                model.invoke(agents.Evidence, "missing", True)
+            with pytest.raises(model.ModelFailure, match="额度"):
+                model.invoke(agents.Review, "quota", False)
+            assert calls == ["/models"] + ["/responses"] * 6
+        finally:
+            current.reset(token)

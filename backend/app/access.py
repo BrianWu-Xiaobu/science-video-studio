@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import re
+import os
 import secrets
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -17,6 +18,7 @@ from sqlalchemy.orm import Session
 from .storage import Draft, Episode
 
 MODEL = "gpt-5.4-mini"
+MODELS = {"openai": MODEL, "deepseek": "deepseek-v4-pro"}
 IDLE = 3600
 MAX_AGE = 8 * 3600
 
@@ -25,6 +27,7 @@ MAX_AGE = 8 * 3600
 class Access:
     owner: str
     secret: str = field(repr=False)
+    provider: str = "openai"
     created: float = field(default_factory=monotonic)
     touched: float = field(default_factory=monotonic)
 
@@ -34,8 +37,17 @@ class Access:
             self.secret and now - self.created < MAX_AGE and now - self.touched < IDLE
         )
 
+    @property
+    def model(self):
+        return MODELS[self.provider]
+
     def public(self):
-        return dict(workspace=self.owner[:20], suffix=self.secret[-4:], model=MODEL)
+        return dict(
+            workspace=self.owner[:20],
+            suffix=self.secret[-4:],
+            model=self.model,
+            provider=self.provider,
+        )
 
 
 current: ContextVar[Access] = ContextVar("studio_access")
@@ -97,9 +109,10 @@ class Sessions:
                 a.secret = ""
             self.items.clear()
 
-    def start(self, key, code=""):
+    def start(self, key, code="", provider="openai"):
         self.purge()
-        identity = hmac.digest(self.salt, key.encode("ascii"), hashlib.sha256).hex()
+        scope = key if provider == "openai" else provider + ":" + key
+        identity = hmac.digest(self.salt, scope.encode("ascii"), hashlib.sha256).hex()
         token = secrets.token_urlsafe(32)
         with self.lock:
             if len(self.items) >= 512:
@@ -118,7 +131,7 @@ class Sessions:
                         )
                     db.commit()
                 self.claim.unlink()
-            self.items[token] = a = Access(identity, key)
+            self.items[token] = a = Access(identity, key, provider)
         return dict(token=token, **a.public())
 
 
@@ -130,23 +143,46 @@ def bearer(request):
 def bind(app):
     from .model import validate_key, ModelFailure
 
+    invite_hash = os.getenv("STUDIO_INVITE_HASH", "")
+    if os.getenv("STUDIO_PUBLIC_ORIGIN") and not re.fullmatch(
+        "[a-f0-9]{64}", invite_hash
+    ):
+        raise RuntimeError("Hosted studio requires an invitation digest")
+
     @app.post("/api/v1/session")
     def connect(data: dict, request: Request):
+        invite = data.get("invite", "")
+        if invite_hash and (
+            not isinstance(invite, str)
+            or not hmac.compare_digest(
+                hashlib.sha256(invite.strip().encode()).hexdigest(), invite_hash
+            )
+        ):
+            raise HTTPException(403, "邀请码有误，请检查后重试。")
+        provider = data.get("provider", "openai")
+        if not isinstance(provider, str) or provider not in MODELS:
+            raise HTTPException(422, "请选择支持的模型服务。")
         key = data.get("key")
         code = data.get("migration", "")
         if (
             not isinstance(key, str)
             or not re.fullmatch(r"sk-[a-zA-Z0-9_-]{16,512}", key)
+            or (
+                provider == "deepseek"
+                and key.startswith(("sk-proj-", "sk-svcacct-", "sk-admin-"))
+            )
             or not isinstance(code, str)
             or len(code) > 100
         ):
-            raise HTTPException(422, "请输入完整的 OpenAI API Key，以 sk- 开头。")
+            raise HTTPException(
+                422, "请检查所选服务，输入对应的完整 API Key，以 sk- 开头。"
+            )
         try:
-            validate_key(key)
+            validate_key(key, provider)
         except ModelFailure as exc:
             raise HTTPException(422, str(exc)) from None
         sessions = app.state.sessions
-        result = sessions.start(key, code.strip())
+        result = sessions.start(key, code.strip(), provider)
         sessions.forget(bearer(request))
         return result
 
@@ -156,9 +192,9 @@ def bind(app):
         a = s.get(bearer(request), touch=False)
         return dict(
             connected=bool(a),
-            model=MODEL,
+            inviteRequired=bool(invite_hash),
             legacy=s.claim.is_file(),
-            **({"workspace": a.owner[:20], "suffix": a.secret[-4:]} if a else {}),
+            **(a.public() if a else {"model": MODEL}),
         )
 
     @app.delete("/api/v1/session")

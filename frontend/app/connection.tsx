@@ -1,3 +1,4 @@
+import { studioPath } from "./path";
 import { useState, useEffect, type ReactNode } from "react";
 import {
   ExternalLink,
@@ -20,6 +21,8 @@ export default function Connection({
     [busy, wait] = useState(false),
     [error, notify] = useState(""),
     [legacy, showLegacy] = useState(false),
+    [provider, choose] = useState<Account["provider"]>("deepseek"),
+    [inviteRequired, askInvite] = useState(false),
     [visible, show] = useState(false);
   useEffect(() => {
     let alive = true;
@@ -33,7 +36,11 @@ export default function Connection({
     session("GET")
       .then((d) => {
         if (alive) {
-          if (d.connected) set(d);
+          if (d.connected) {
+            set(d);
+            choose(d.provider);
+          }
+          askInvite(!!d.inviteRequired);
           showLegacy(!!d.legacy);
         }
       })
@@ -73,11 +80,13 @@ export default function Connection({
   async function leave() {
     const out = await session("DELETE");
     showLegacy(!!out.legacy);
-    window.history.replaceState(null, "", "/");
+    window.history.replaceState(null, "", studioPath + "/");
     set(null);
     notify("");
     show(false);
   }
+  const ds = provider === "deepseek",
+    service = ds ? "DeepSeek" : "OpenAI";
   if (account) return children(account, leave);
   return (
     <main className="keyGate">
@@ -105,7 +114,7 @@ export default function Connection({
         ) : (
           <>
             <h1>连接你的 API Key</h1>
-            <p>用自己的 OpenAI 账户完成策划、查证和写稿。</p>
+            <p>用自己的模型账户完成策划、查证和写稿。</p>
             <form
               className="paper keyForm"
               autoComplete="off"
@@ -126,6 +135,8 @@ export default function Connection({
                 try {
                   const result = await session("POST", {
                     key,
+                    provider,
+                    invite: String(fields.get("invite") || "").trim(),
                     migration: String(fields.get("migration") || "").trim(),
                   });
                   form.reset();
@@ -143,12 +154,46 @@ export default function Connection({
               }}
             >
               <div className="bar">
-                <label htmlFor="providerKey">OpenAI API Key</label>
+                <label htmlFor="provider">模型服务</label>
+                <div className="spacer" />
+                <select
+                  id="provider"
+                  value={provider}
+                  disabled={busy}
+                  onChange={(e) => {
+                    choose(e.target.value as Account["provider"]);
+                    show(false);
+                    notify("");
+                  }}
+                >
+                  <option value="deepseek">DeepSeek 官方</option>
+                  <option value="openai">OpenAI</option>
+                </select>
+              </div>
+              {inviteRequired && (
+                <div className="keyInput">
+                  <input
+                    name="invite"
+                    aria-label="邀请码"
+                    autoComplete="off"
+                    type="password"
+                    placeholder="输入内测邀请码"
+                    required
+                    disabled={busy}
+                  />
+                </div>
+              )}
+              <div className="bar" style={{ marginTop: 18 }}>
+                <label htmlFor="providerKey">{service} API Key</label>
                 <div className="spacer" />
                 <a
                   target="_blank"
                   rel="noreferrer"
-                  href="https://platform.openai.com/api-keys"
+                  href={
+                    ds
+                      ? "https://platform.deepseek.com/api_keys"
+                      : "https://platform.openai.com/api-keys"
+                  }
                 >
                   获取密钥 <ExternalLink size={14} />
                 </a>
@@ -158,7 +203,8 @@ export default function Connection({
                 <input
                   id="providerKey"
                   name="secret"
-                  aria-label="OpenAI API Key"
+                  key={provider}
+                  aria-label={service + " API Key"}
                   autoComplete="off"
                   autoCapitalize="none"
                   spellCheck={false}
@@ -179,8 +225,10 @@ export default function Connection({
               </div>
               {error && <p role="alert">{error}</p>}
               <p className="cost">
-                使用 GPT-5.4 mini。连接只检查模型访问权限，生成内容和联网检索由
-                OpenAI 向你的 API 账户计费。
+                使用 {ds ? "DeepSeek V4 Pro" : "GPT-5.4 mini"}
+                。工作台服务器将密钥发往{" "}
+                {ds ? "api.deepseek.com" : "api.openai.com"}{" "}
+                验证权限。生成与检索产生的用量由 {service} 向你的账户计费。
               </p>
               {legacy && (
                 <details>

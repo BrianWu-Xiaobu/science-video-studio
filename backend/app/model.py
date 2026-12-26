@@ -1,9 +1,9 @@
-"""OpenAI Responses provider. The current request is the only credential source."""
+"""OpenAI and DeepSeek Responses provider. The current request is the only credential source."""
 
 import json
 from pathlib import Path
 import httpx
-from .access import current, MODEL
+from .access import current, MODEL, MODELS
 from time import monotonic
 from pydantic import ValidationError
 from .schemas import Input, Result, Manuscript, ModelText, Research
@@ -147,11 +147,12 @@ def task_timeout(task, target=0):
     }.get(task, 120)
 
 
-API = "https://api.openai.com/v1"
+API = {"openai": "https://api.openai.com/v1", "deepseek": "https://api.deepseek.com"}
 
 
-def request_model(key, payload=None, timeout=12):
+def request_model(key, payload=None, timeout=12, *, provider="openai"):
     """No redirects, system proxies, inherited credentials or automatic retries."""
+    base = API[provider]
     try:
         with httpx.Client(
             timeout=timeout,
@@ -160,9 +161,11 @@ def request_model(key, payload=None, timeout=12):
             headers={"Authorization": "Bearer " + key},
         ) as client:
             if payload is None:
-                response = client.get(API + "/models/" + MODEL)
+                response = client.get(
+                    base + ("/models" if provider == "deepseek" else "/models/" + MODEL)
+                )
             else:
-                response = client.post(API + "/responses", json=payload)
+                response = client.post(base + "/responses", json=payload)
         code = response.status_code
         if code == 401:
             context = current.get(None)
@@ -186,11 +189,15 @@ def request_model(key, payload=None, timeout=12):
     except httpx.TimeoutException:
         raise ModelFailure("模型请求超时，已停止，未自动重试。") from None
     except (httpx.HTTPError, ValueError):
-        raise ModelFailure("无法连接 OpenAI 或返回格式异常，请检查网络。") from None
+        raise ModelFailure("无法连接模型服务 或返回格式异常，请检查网络。") from None
 
 
-def validate_key(key):
-    if request_model(key).get("id") != MODEL:
+def validate_key(key, provider="openai"):
+    response = request_model(key, provider=provider)
+    items = response.get("data") if provider == "deepseek" else [response]
+    if not isinstance(items, list) or not any(
+        isinstance(item, dict) and item.get("id") == MODELS[provider] for item in items
+    ):
         raise ModelFailure("未确认模型访问权限，请检查 API Key。")
 
 
@@ -238,9 +245,9 @@ def invoke(result_type, body, search, metrics=None):
     key = access.secret
     m = metrics if metrics is not None else {}
     timeout = task_timeout(m.get("task", "check" if search else ""), m.get("target", 0))
-    m.update(model=MODEL, attempts=1, limit=timeout)
+    m.update(model=access.model, attempts=1, limit=timeout)
     payload = dict(
-        model=MODEL,
+        model=access.model,
         store=False,
         input=body,
         text={
@@ -252,11 +259,15 @@ def invoke(result_type, body, search, metrics=None):
             )
         },
     )
+    if access.provider == "deepseek":
+        payload.pop("store")
     if search:
         payload.update(tools=[{"type": "web_search"}], tool_choice="required")
     started = monotonic()
     try:
-        result = parse_response(request_model(key, payload, timeout), search, m)
+        result = parse_response(
+            request_model(key, payload, timeout, provider=access.provider), search, m
+        )
         if key in result:
             raise ModelFailure("响应含敏感内容，已丢弃。")
         return result

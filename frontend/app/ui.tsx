@@ -1,3 +1,4 @@
+import { studioPath } from "./path";
 import { useRef, useEffect, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { type Props } from "./episode";
@@ -23,7 +24,7 @@ export function Icon({ name, size = 16 }: { name: string; size?: number }) {
       style={{
         width: size,
         height: size,
-        backgroundImage: "url(/v6/" + name + ".svg)",
+        backgroundImage: "url(" + studioPath + "/v6/" + name + ".svg)",
       }}
     />
   );

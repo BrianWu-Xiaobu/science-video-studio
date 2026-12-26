@@ -1,0 +1,29 @@
+[Unit]
+Description=Science Video Studio
+After=network.target
+
+[Service]
+DynamicUser=yes
+StateDirectory=science-video-studio
+StateDirectoryMode=0700
+WorkingDirectory=/opt/science-video-studio/current
+Environment=STUDIO_DIR=/var/lib/science-video-studio
+Environment=PYTHONPATH=/opt/science-video-studio/current/packages
+EnvironmentFile=/opt/science-video-studio/current/studio.env
+ExecStart=/usr/bin/python3 -B -m uvicorn app.main:app --host 127.0.0.1 --port 8317 --no-proxy-headers --no-access-log
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+UMask=0077
+MemoryMax=768M
+TasksMax=100
+
+[Install]
+WantedBy=multi-user.target

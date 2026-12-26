@@ -1,3 +1,4 @@
+import { studioPath } from "./path";
 import { useState, useEffect, useRef } from "react";
 import { getTitle, toggle } from "./episode";
 import { type StepProps, Title, Footer, Icon, Modal, duration } from "./ui";
@@ -216,7 +217,7 @@ export default function Delivery({
           wait(false);
         }
       };
-      img.src = a.photo || "/v6/Ai.png";
+      img.src = a.photo || studioPath + "/v6/Ai.png";
     }, 90);
     return () => {
       active = false;

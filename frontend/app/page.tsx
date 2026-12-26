@@ -1,4 +1,5 @@
 "use client";
+import { studioPath } from "./path";
 import { useEffect, useState, useRef } from "react";
 import { LoaderCircle, PanelLeft } from "lucide-react";
 import {
@@ -35,7 +36,7 @@ function stage(s: Episode | null) {
   if (s.stage === "reference" || s.positioned) return 2;
   return 1;
 }
-const root = "/api/v1/episodes";
+const root = studioPath + "/api/v1/episodes";
 async function api(path: string, body?: object) {
   const res = await fetch(root + path, {
     method: body ? "POST" : "GET",
@@ -112,7 +113,8 @@ function Workspace({
   const controls = (
     <>
       <p>
-        OpenAI · {account.model} · •••• {account.suffix}
+        {account.provider === "deepseek" ? "DeepSeek" : "OpenAI"} ·{" "}
+        {account.model} · •••• {account.suffix}
       </p>
       <small>
         模型和联网检索由此密钥的 API 账户付费。闲置 1 小时或连接满 8
@@ -165,7 +167,8 @@ function Workspace({
     fail("");
     set(null);
     window.scrollTo(0, 0);
-    if (push) window.history.pushState(null, "", id ? "?id=" + id : "/");
+    if (push)
+      window.history.pushState(null, "", id ? "?id=" + id : studioPath + "/");
     if (id)
       api("/" + id)
         .then((d) => {

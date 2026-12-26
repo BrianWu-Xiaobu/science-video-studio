@@ -1,3 +1,4 @@
+import { studioPath } from "./path";
 import { headers, expired } from "./session";
 export const modes = {
   auto: "自动选择",
@@ -77,7 +78,7 @@ export function suggest(value: string): Exclude<Mode, "auto"> {
   return "idea";
 }
 export async function api<T>(path = "", payload?: object): Promise<T> {
-  const r = await fetch("/api/v1/projects" + path, {
+  const r = await fetch(studioPath + "/api/v1/projects" + path, {
     cache: "no-store",
     headers: headers(),
     redirect: "error",

@@ -1,5 +1,6 @@
 """Confirm verbatim text on public pages before enabling a citation."""
 
+import os
 import ipaddress
 import re
 import socket
@@ -77,7 +78,11 @@ def read_page(url, *, extract=False):
             ip = ipaddress.ip_address(socket.gethostbyname(h))
             # This Mac's DNS proxy uses RFC 2544 virtual addresses for public hosts.
             if (
-                not ip.is_global and ip not in ipaddress.ip_network("198.18.0.0/15")
+                not ip.is_global
+                and (
+                    os.getenv("STUDIO_PUBLIC_ORIGIN")
+                    or ip not in ipaddress.ip_network("198.18.0.0/15")
+                )
             ) or ip.is_multicast:
                 return ""
             c = HTTPSConnection(
