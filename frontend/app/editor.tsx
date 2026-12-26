@@ -1,517 +1,477 @@
 "use client";
-import { useState, useRef, useEffect } from "react";
+import { useState } from "react";
+import { ChevronRight, ArrowUpRight, Lock } from "lucide-react";
 import {
-  Lock,
-  PenLine,
-  Download,
-  ChevronRight,
-  Unlock,
-  Check,
-} from "lucide-react";
-import {
-  type Props,
-  type Episode,
   getTitle,
-  toggle,
-  download,
   manuscript,
+  toggle,
   reviewFlags,
+  type Finding,
+  download,
 } from "./episode";
 import { useTabValue } from "./tabDraft";
+import { type StepProps, Modal, Footer, Title, duration } from "./ui";
 import { Evidence } from "./evidence";
 
-function Cover({ s }: { s: Episode }) {
-  const [title, setTitle] = useState(s.pack?.cover || getTitle(s)),
-    [portrait, flip] = useState(false),
-    [picture, load] = useState("");
-  const canvas = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    const c = canvas.current!,
-      ctx = c.getContext("2d")!,
-      w = c.width,
-      h = c.height;
-    let valid = true;
-    function paint(img?: HTMLImageElement) {
-      if (!valid) return;
-      ctx.fillStyle = "#182f35";
-      ctx.fillRect(0, 0, w, h);
-      if (img) {
-        const ratio = Math.max(w / img.width, h / img.height);
-        ctx.drawImage(
-          img,
-          (w - img.width * ratio) / 2,
-          (h - img.height * ratio) / 2,
-          img.width * ratio,
-          img.height * ratio,
-        );
-        ctx.fillStyle = "rgba(5,18,28,.52)";
-        ctx.fillRect(0, 0, w, h);
-      } else {
-        ctx.fillStyle = "#d95633";
-        ctx.beginPath();
-        ctx.arc(w * 0.86, h * 0.26, w * 0.31, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = "#f8e7c4";
-        ctx.lineWidth = 4;
-        ctx.beginPath();
-        ctx.ellipse(
-          w * 0.86,
-          h * 0.26,
-          w * 0.47,
-          w * 0.12,
-          -0.52,
-          0,
-          Math.PI * 2,
-        );
-        ctx.stroke();
-      }
-      ctx.fillStyle = "#f9f6e8";
-      ctx.font = "bold " + w * 0.025 + "px sans-serif";
-      ctx.fillText("SCIENCE   /   科普", w * 0.07, h * 0.13);
-      const size = Math.min(
-        w * 0.115,
-        (w * 0.82) /
-          Math.max(4, Math.ceil(Array.from(title).length / (portrait ? 4 : 2))),
-      );
-      ctx.font = "bold " + size + "px sans-serif";
-      const rows: string[] = [];
-      let line = "";
-      for (const ch of title) {
-        if (ctx.measureText(line + ch).width > w * 0.87) {
-          rows.push(line);
-          line = "";
-        }
-        line += ch;
-      }
-      rows.push(line);
-      rows.forEach((row, i) =>
-        ctx.fillText(
-          row,
-          w * 0.065,
-          h * 0.83 - (rows.length - i - 1) * size * 1.2,
-        ),
-      );
-    }
-    if (picture) {
-      const img = new Image();
-      img.onload = () => paint(img);
-      img.src = picture;
-    } else paint();
-    return () => {
-      valid = false;
-    };
-  }, [title, portrait, picture]);
-  return (
-    <section className="paper">
-      <h2>封面工作台</h2>
-      {s.pack && (
-        <>
-          <p>{s.pack.idea}</p>
-          {s.pack.titles.map((t) => (
-            <button key={t} onClick={() => setTitle(t)}>
-              {t}
-            </button>
-          ))}
-        </>
-      )}
-      <label>
-        封面文字
-        <input
-          value={title}
-          maxLength={48}
-          onChange={(e) => setTitle(e.target.value)}
-        />
-      </label>
-      <canvas
-        ref={canvas}
-        width={portrait ? 1080 : 1600}
-        height={portrait ? 1920 : 900}
-      />
-      <div className="bar">
-        <label className="upload">
-          本机背景图
-          <input
-            type="file"
-            hidden
-            accept="image/jpeg,image/png,image/webp"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) {
-                const r = new FileReader();
-                r.onload = () => load(String(r.result));
-                r.readAsDataURL(f);
-              }
-            }}
-          />
-        </label>
-        <button onClick={() => flip(!portrait)}>
-          {portrait ? "改为横版" : "改为竖版"}
-        </button>
-        <button
-          className="primary"
-          onClick={() => download(title + ".png", canvas.current!.toDataURL())}
-        >
-          下载 PNG
-        </button>
-      </div>
-    </section>
-  );
-}
-
-export default function Draft({ s, act: submit }: Props) {
-  const draftKey = s.id + "-" + s.rev;
-  const act: Props["act"] = (action, payload) => {
-    if (
-      edit &&
-      action !== "edit" &&
-      !window.confirm(
-        "正在编辑第 " + edit + " 句，继续会放弃本次编辑。继续吗？",
-      )
-    )
-      return;
-    return submit(action, payload);
-  };
+export default function Draft({
+  s,
+  act,
+  go,
+  showCheck,
+}: StepProps & { showCheck: boolean }) {
+  const key = s.id + "-" + s.rev;
+  const [edit, start] = useTabValue(key + "/line", 0),
+    [text, set] = useTabValue(key + "/edit", "");
   const [ids, pick] = useState<number[]>([]),
     [notes, mark] = useState<number[]>([]),
-    [edit, start] = useTabValue(draftKey + "/line", 0),
-    [text, set] = useTabValue(draftKey + "/edit", ""),
-    [ref, see] = useState({ id: 0, line: 0 }),
     [visual, show] = useState(false),
-    [cover, pack] = useState(false);
-  const length = s.lines.reduce((n, l) => n + l.text.trim().length, 0);
+    [modal, open] = useState(""),
+    [source, see] = useState<Finding | null>(null),
+    [copied, copy] = useState(false);
+  const flags = reviewFlags(s);
+  const count = s.lines.reduce((a, l) => a + l.text.trim().length, 0);
+  const issues = s.review ? s.review.comments.length - s.ignored.length : 0;
+  const last = s.runs.at(-1);
+  const rechecked = showCheck;
+  const [dismiss, hide] = useState(false);
+  const rows: number[][] = [];
+  let chars = 0;
+  s.lines.forEach((l, n) => {
+    if (
+      !n ||
+      l.chapter !== s.lines[n - 1].chapter ||
+      chars + l.text.length > 106 ||
+      s.lines[n - 1].text.includes("\n")
+    ) {
+      rows.push([]);
+      chars = 0;
+    }
+    rows.at(-1)!.push(n);
+    chars += l.text.length;
+  });
   function save(format: "txt" | "md" | "board") {
-    const url = URL.createObjectURL(
+    const u = URL.createObjectURL(
       new Blob([manuscript(s, format)], { type: "text/plain;charset=utf-8" }),
     );
     download(
       getTitle(s) + (format === "board" ? "-分镜.txt" : "." + format),
-      url,
+      u,
     );
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setTimeout(() => URL.revokeObjectURL(u), 1500);
   }
-  const flags = reviewFlags(s);
-  const pending = s.lines.filter((l) => l.pending).length;
-  const selected = s.findings.find((f) => f.id === ref.id);
+  function close() {
+    open("");
+    hide(true);
+    see(null);
+    start(0);
+  }
+  function navigate(i: number) {
+    close();
+    document.getElementById("line" + i)?.scrollIntoView({ block: "center" });
+    pick([i]);
+  }
   return (
     <>
-      <h1>{getTitle(s)}</h1>
-      <div className="bar">
-        <small>
-          {length} 字 · 约 {Math.round((length * 60) / s.brief.speed)} 秒 · 第{" "}
-          {s.history.length} 版
-        </small>
-        <div className="spacer" />
-        {(["txt", "md", "board"] as const).map((k, i) => (
-          <button key={k} disabled={false} onClick={() => save(k)}>
-            <Download />
-            {["纯口播 TXT", "带来源 MD", "分镜"][i]}
-          </button>
-        ))}
-      </div>
-      <fieldset disabled={!!s.job}>
-        {flags.size > 0 && (
-          <p className="bad">
-            审稿发现 {flags.size} 处事实疑点。
-            {[...flags].map((i) => (
-              <a key={i} href={"#line" + i}>
-                第 {i} 句　
-              </a>
-            ))}
-            可勾选后联网复核。
-          </p>
-        )}
-        {pending > 0 && (
-          <p className="bad">
-            {pending} 句已变动或存疑，旧引用已移除。请勾选后复核。
-          </p>
-        )}
-        {s.preview.length > 0 && (
-          <section className="paper">
-            <h2>修改预览 · 尚未改动原稿</h2>
-            {s.preview.map((e) => (
-              <div key={e.line}>
-                <small>第 {e.line} 句</small>
-                <p>
-                  <del>{s.lines[e.line - 1].text}</del>
-                </p>
-                <p className="good">{e.text}</p>
-              </div>
-            ))}
-            <p>采纳后仅改这些句子，标为待复核。保留画面和历史版本。</p>
-            <button onClick={() => act("discard")}>放弃</button>{" "}
-            <button className="primary" onClick={() => act("accept")}>
-              确认采纳修改
+      <Title
+        name="审阅逐字稿"
+        actions={
+          <>
+            <button onClick={() => open("独立审稿")}>
+              独立审稿{issues ? " · " + issues : ""}
             </button>
-          </section>
-        )}
-        <div className="draftgrid">
-          <section className="paper body">
-            <div className="bar">
-              <h2>逐字稿</h2>
-              <div className="spacer" />
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={visual}
-                  onChange={() => show(!visual)}
-                />
-                看画面
-              </label>
+            <button
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(manuscript(s, "txt"));
+                  copy(true);
+                  setTimeout(() => copy(false), 1800);
+                } catch {
+                  open("复制口播");
+                }
+              }}
+            >
+              {copied ? "已复制" : "复制逐字稿"}
+            </button>
+          </>
+        }
+      >
+        直接在正文里修改，点击右侧出处核对原文。复制时只保留口播文字。
+      </Title>
+      {s.error && last?.task === "review" && (
+        <button onClick={() => act("review", { ids: [] })}>只重试审稿</button>
+      )}
+      {s.preview.length > 0 && (
+        <section className="paper">
+          <h2>修改预览 · 尚未改动原稿</h2>
+          {s.preview.map((e) => (
+            <div key={e.line}>
+              <small>第 {e.line} 句</small>
+              <p>
+                <del>{s.lines[e.line - 1].text}</del>
+              </p>
+              <p className="good">{e.text}</p>
             </div>
-            <div className="tools bar">
-              <button onClick={() => act("review", { ids })}>
-                {ids.length ? "只审这 " + ids.length + " 句" : "独立审全文"}
-              </button>
+          ))}
+          <p>采纳后仅改这些句子，标为待复核。保留画面和历史版本。</p>
+          <button onClick={() => act("discard")}>放弃</button>{" "}
+          <button className="primary" onClick={() => act("accept")}>
+            确认采纳修改
+          </button>
+        </section>
+      )}
+      <section className="paper body">
+        <h2>{getTitle(s)}</h2>
+        <div className="manuscriptRow meta">
+          <div className="bar">
+            <small>
+              约 {count.toLocaleString()} 字　·　预计口播{" "}
+              {duration(Math.round((count * 60) / s.brief.speed))}
+            </small>
+            <button className="ghost" onClick={() => open("稿件工具")}>
+              稿件工具
+            </button>
+            {(flags.size > 0 || s.lines.some((l) => l.pending)) && (
               <button
-                disabled={!ids.length}
-                onClick={() => act("recheck", { ids })}
+                className="ghost bad"
+                onClick={() => {
+                  pick(
+                    s.lines.flatMap((l, j) =>
+                      l.pending || flags.has(j + 1) ? [j + 1] : [],
+                    ),
+                  );
+                }}
               >
-                联网复核选句
+                待复核{" "}
+                {s.lines.filter((l, j) => l.pending || flags.has(j + 1)).length}{" "}
+                句
               </button>
-              {!!ids.length && <button onClick={() => pick([])}>清空</button>}
-            </div>
-            {s.lines.map((l, n) => {
-              const i = n + 1,
-                locked = s.locks[i],
-                active = ids.includes(i);
-              return (
-                <div key={i}>
-                  {l.chapter !== s.lines[n - 1]?.chapter &&
-                    s.chapters.length > 0 && (
-                      <h3>
-                        {l.chapter}　{s.chapters[l.chapter - 1]?.title}
-                      </h3>
-                    )}
-                  <div
-                    id={"line" + i}
-                    className={"sentence " + (active ? "selected" : "")}
-                  >
-                    <label>
+            )}
+          </div>
+          <small>引用出处</small>
+        </div>
+        {!!ids.length && (
+          <div className="bar selection">
+            <b>已选 {ids.length} 句</b>
+            <button onClick={() => act("review", { ids })}>
+              只审这 {ids.length} 句
+            </button>
+            <button
+              disabled={ids.length > 8}
+              onClick={() => act("recheck", { ids })}
+            >
+              联网复核选句
+            </button>
+            {ids.length > 8 && <small>每次至多 8 句</small>}
+            <button onClick={() => pick([])}>清空</button>
+          </div>
+        )}
+        {rows.map((row) => {
+          const refs = [...new Set(row.flatMap((n) => s.lines[n].refs))];
+          return (
+            <div className="manuscriptRow" key={row[0]}>
+              <div className="prose">
+                {row.map((n) => {
+                  const i = n + 1,
+                    l = s.lines[n];
+                  return (
+                    <span key={n} className="sentence" id={"line" + i}>
                       <input
                         type="checkbox"
                         aria-label={"选择第" + i + "句"}
-                        checked={active}
+                        checked={ids.includes(i)}
                         onChange={() => pick(toggle(ids, i))}
                       />
-                      {i}
-                    </label>
-                    <div>
-                      {edit === i ? (
-                        <>
-                          <textarea
-                            rows={4}
-                            value={text}
-                            onChange={(e) => set(e.target.value)}
-                          />
-                          <button onClick={() => start(0)}>取消</button>{" "}
-                          <button
-                            onClick={() => act("edit", { ids: [i], text })}
-                          >
-                            保存并标记复核
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          <span className="spoken">{l.text}</span>{" "}
-                          {l.refs.map((r) => (
-                            <button
-                              className="tag"
-                              key={r}
-                              onClick={() =>
-                                see(
-                                  ref.id === r && ref.line === i
-                                    ? { id: 0, line: 0 }
-                                    : { id: r, line: i },
-                                )
-                              }
-                            >
-                              {l.kind === "推论" ? "推论依据" : "源"} {r}
-                            </button>
-                          ))}
-                          <small
-                            className={l.pending || flags.has(i) ? "bad" : ""}
-                          >
-                            {l.pending || flags.has(i) ? "待复核" : l.kind}
-                          </small>
-                        </>
+                      <button
+                        aria-label={"编辑第" + i + "句"}
+                        className={
+                          "spoken " + (ids.includes(i) ? "selected" : "")
+                        }
+                        onClick={() => {
+                          set(l.text);
+                          start(i);
+                        }}
+                      >
+                        {l.text}
+                      </button>
+                      {s.locks[i] && <Lock />}
+                      {(l.pending || flags.has(i)) && (
+                        <button
+                          className="bad flag"
+                          onClick={() => pick(toggle(ids, i))}
+                        >
+                          待复核
+                        </button>
                       )}
                       {visual && (
-                        <p className="direction">{l.visual || "暂无画面"}</p>
+                        <small className="direction">
+                          画面 · {l.visual || "待补"}
+                        </small>
                       )}
-                      <div className="minibar">
+                    </span>
+                  );
+                })}
+              </div>
+              <div className="margin">
+                {refs.map((r) => {
+                  const f = s.findings.find((f) => f.id === r),
+                    a = f?.sources.find((a) => a.verified);
+                  return (
+                    f && (
+                      <div key={r}>
                         <button
-                          aria-label={"编辑第" + i + "句"}
-                          disabled={!!edit || !!s.job}
-                          onClick={() => {
-                            start(i);
-                            set(l.text);
-                          }}
+                          className="tag"
+                          onClick={() => see(f)}
+                          title={f.question}
                         >
-                          <PenLine />
-                          编辑
+                          {f.question.slice(0, 22)}
+                          {f.question.length > 22 ? "…" : ""} ↗
                         </button>
-                        <button
-                          onClick={() => {
-                            const sub = locked
-                              ? ""
-                              : window.prompt(
-                                  "锁定整句，或只保留要锁定的连续原文",
-                                  l.text,
-                                );
-                            if (sub !== null)
-                              act("lock", { ids: [i], text: sub });
-                          }}
-                        >
-                          {locked ? <Lock /> : <Unlock />}
-                          {locked ? "已锁定" : "锁定"}
-                        </button>
+                        {a && (
+                          <a
+                            target="_blank"
+                            rel="noreferrer"
+                            href={
+                              a.url.startsWith("https://") ? a.url : undefined
+                            }
+                          >
+                            {a.publisher} · {a.date} <ArrowUpRight />
+                          </a>
+                        )}
                       </div>
-                      {selected &&
-                        ref.line === i &&
-                        l.refs.includes(ref.id) && <Evidence f={selected} />}
+                    )
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+      </section>
+      <Footer
+        back={() => go(s.chapters.length ? 4 : 0)}
+        label={s.chapters.length ? "上一步" : "返回首页"}
+        next="确认稿件，制作封面"
+        submit={() => (s.pack ? go(6) : act("package"))}
+      >
+        稿件已保存到本机，确认后仍可返回编辑。
+        <button className="ghost" onClick={() => go(6)}>
+          手动设计封面
+        </button>
+      </Footer>
+      {edit > 0 && (
+        <Modal name={"编辑第 " + edit + " 句"} close={close}>
+          <textarea
+            autoFocus
+            rows={5}
+            value={text}
+            onChange={(e) => set(e.target.value)}
+          />
+          {s.locks[edit] && <p>已锁定 · {s.locks[edit]}</p>}
+          {(s.lines[edit - 1]?.refs || []).map((id) => (
+            <small key={id}>
+              源 {id} · {s.findings.find((f) => f.id === id)?.question}
+            </small>
+          ))}
+          <div className="bar">
+            <button
+              onClick={() => {
+                const t = s.locks[edit]
+                  ? ""
+                  : window.prompt(
+                      "锁定整句，或只保留要锁定的连续原文",
+                      s.lines[edit - 1].text,
+                    );
+                if (t !== null) act("lock", { ids: [edit], text: t });
+              }}
+            >
+              {s.locks[edit] ? "解锁" : "锁定"}
+            </button>
+            <button
+              onClick={() => {
+                pick(toggle(ids, edit));
+                close();
+              }}
+            >
+              {ids.includes(edit) ? "取消选择" : "选择这句"}
+            </button>
+            <div className="spacer" />
+            <button onClick={close}>取消</button>
+            <button
+              className="primary"
+              disabled={
+                !text.trim() ||
+                text === s.lines[edit - 1]?.text ||
+                (!!s.locks[edit] && !text.includes(s.locks[edit]))
+              }
+              onClick={() => act("edit", { ids: [edit], text })}
+            >
+              保存并标记复核
+            </button>
+          </div>
+        </Modal>
+      )}
+      {source && (
+        <Modal name="引用出处" close={close}>
+          <Evidence f={source} />
+          <p>对应原句</p>
+          {s.lines.map(
+            (l, j) =>
+              l.refs.includes(source.id) && (
+                <p key={j}>
+                  {j + 1} · {l.kind}　{l.text}
+                </p>
+              ),
+          )}
+        </Modal>
+      )}
+      {modal === "复制口播" && (
+        <Modal name={modal} close={close}>
+          <textarea
+            readOnly
+            onFocus={(e) => e.target.select()}
+            rows={12}
+            value={manuscript(s, "txt")}
+          />
+        </Modal>
+      )}
+      {(modal === "独立审稿" || (!dismiss && rechecked)) && (
+        <Modal name="独立审稿与复核" wide close={close}>
+          <div className="bar">
+            <button onClick={() => act("review", { ids: [] })}>
+              独立审全文
+            </button>
+            <button onClick={close}>返回选句</button>
+          </div>
+          <section className="paper review">
+            <h2>独立审稿</h2>
+            {s.review ? (
+              <>
+                <small>
+                  {s.reviewScope?.length
+                    ? "已审第 " + s.reviewScope.join("、") + " 句"
+                    : "已审全文"}{" "}
+                  · 原稿未改动
+                </small>
+                <p>{s.review.summary}</p>
+                {s.review.comments.map((c, i) =>
+                  s.ignored.includes(i) ? null : (
+                    <div className="note" key={i}>
+                      <label className="check">
+                        <input
+                          aria-label={"选择建议" + (i + 1)}
+                          type="checkbox"
+                          checked={notes.includes(i)}
+                          onChange={() => mark(toggle(notes, i))}
+                        />
+                        <strong
+                          className={c.priority === "优先处理" ? "bad" : ""}
+                        >
+                          {c.priority}
+                        </strong>{" "}
+                        <button
+                          className="ghost"
+                          onClick={() => navigate(c.line)}
+                        >
+                          第 {c.line} 句
+                        </button>
+                      </label>
+                      <blockquote>{c.quote}</blockquote>
+                      <b>{c.issue}</b>
+                      <p>{c.impact}</p>
+                      <p className="good">{c.suggestion}</p>
+                      <button onClick={() => act("ignore", { ids: [i] })}>
+                        忽略
+                      </button>{" "}
+                      {c.checkedBy && <small>已复核 · 源 {c.checkedBy}</small>}
+                      {c.recheck && (
+                        <button
+                          onClick={() => act("recheck", { ids: [c.line] })}
+                        >
+                          联网复核这句
+                        </button>
+                      )}
                     </div>
-                  </div>
-                </div>
-              );
-            })}
+                  ),
+                )}
+                {s.review.comments.length > s.ignored.length && (
+                  <button
+                    className="primary"
+                    disabled={!notes.length}
+                    onClick={() => act("patch", { ids: notes })}
+                  >
+                    预览所选修改 <ChevronRight />
+                  </button>
+                )}
+              </>
+            ) : (
+              <p>
+                {s.job
+                  ? s.job === "review"
+                    ? "稿件已保存，正在独立审稿。"
+                    : "稿件已保存。"
+                  : "可勾选左侧句子，只审选段或审全文。"}
+              </p>
+            )}
           </section>
-          <div>
-            <section className="paper review">
-              <h2>独立审稿</h2>
-              {s.review ? (
-                <>
-                  <small>
-                    {s.reviewScope?.length
-                      ? "已审第 " + s.reviewScope.join("、") + " 句"
-                      : "已审全文"}{" "}
-                    · 原稿未改动
-                  </small>
-                  <p>{s.review.summary}</p>
-                  {s.review.comments.map((c, i) =>
-                    s.ignored.includes(i) ? null : (
-                      <div className="note" key={i}>
-                        <label className="check">
-                          <input
-                            aria-label={"选择建议" + (i + 1)}
-                            type="checkbox"
-                            checked={notes.includes(i)}
-                            onChange={() => mark(toggle(notes, i))}
-                          />
-                          <strong
-                            className={c.priority === "优先处理" ? "bad" : ""}
-                          >
-                            {c.priority}
-                          </strong>{" "}
-                          <a href={"#line" + c.line}>第 {c.line} 句</a>
-                        </label>
-                        <blockquote>{c.quote}</blockquote>
-                        <b>{c.issue}</b>
-                        <p>{c.impact}</p>
-                        <p className="good">{c.suggestion}</p>
-                        <button onClick={() => act("ignore", { ids: [i] })}>
-                          忽略
-                        </button>{" "}
-                        {c.checkedBy && (
-                          <small>已复核 · 源 {c.checkedBy}</small>
-                        )}
-                        {c.recheck && (
-                          <button
-                            onClick={() => act("recheck", { ids: [c.line] })}
-                          >
-                            联网复核这句
-                          </button>
-                        )}
-                      </div>
-                    ),
-                  )}
-                  {s.review.comments.length > s.ignored.length && (
-                    <button
-                      className="primary"
-                      disabled={!notes.length}
-                      onClick={() => act("patch", { ids: notes })}
-                    >
-                      预览所选修改 <ChevronRight />
+          {s.findings
+            .filter((f) => f.line)
+            .reverse()
+            .map((f) => (
+              <section className="paper" key={f.id}>
+                <Evidence f={f} />
+                {f.stale && <small>原句或核查结果已更新，仅供历史对照</small>}
+                {f.adopt && <small>已关联至第 {f.line} 句</small>}
+                {!f.stale &&
+                  !f.adopt &&
+                  f.status === "支持" &&
+                  f.question === s.lines[f.line! - 1].text && (
+                    <button onClick={() => act("cite", { id: f.id })}>
+                      关联到这一句
                     </button>
                   )}
-                </>
-              ) : (
-                <p>
-                  {s.job
-                    ? s.job === "review"
-                      ? "稿件已保存，正在独立审稿。"
-                      : "稿件已保存。"
-                    : "可勾选左侧句子，只审选段或审全文。"}
-                </p>
-              )}
-            </section>
-            {s.findings
-              .filter((f) => f.line)
-              .reverse()
-              .map((f) => (
-                <section className="paper" key={f.id}>
-                  <Evidence f={f} />
-                  {f.stale && <small>原句或核查结果已更新，仅供历史对照</small>}
-                  {f.adopt && <small>已关联至第 {f.line} 句</small>}
-                  {!f.stale &&
-                    !f.adopt &&
-                    f.status === "支持" &&
-                    f.question === s.lines[f.line! - 1].text && (
-                      <button onClick={() => act("cite", { id: f.id })}>
-                        关联到这一句
-                      </button>
+              </section>
+            ))}
+        </Modal>
+      )}
+      {modal === "稿件工具" && (
+        <Modal name={modal} close={close} wide>
+          <div className="bar">
+            <button onClick={() => save("txt")}>纯口播 TXT</button>
+            <button onClick={() => save("md")}>带来源 MD</button>
+            <button onClick={() => save("board")}>分镜</button>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={visual}
+                onChange={(e) => show(e.target.checked)}
+              />
+              看画面
+            </label>
+          </div>
+          <details className="paper">
+            <summary>历史版本 · {s.history.length}</summary>
+            {s.history.map((h, i) => (
+              <details key={i}>
+                <summary>
+                  {i + 1} · {h.label} · {h.time}
+                </summary>
+                {h.lines.map((l, j) => (
+                  <p key={j}>
+                    {l.text === s.lines[j].text ? (
+                      l.text
+                    ) : (
+                      <>
+                        <del>{l.text}</del>
+                        <br />
+                        {s.lines[j].text}
+                      </>
                     )}
-                </section>
-              ))}
-            <details className="paper">
-              <summary>历史版本 · {s.history.length}</summary>
-              {s.history.map((h, i) => (
-                <details key={i}>
-                  <summary>
-                    {i + 1} · {h.label} · {h.time}
-                  </summary>
-                  {h.lines.map((l, j) => (
-                    <p key={j}>
-                      {l.text === s.lines[j].text ? (
-                        l.text
-                      ) : (
-                        <>
-                          <del>{l.text}</del>
-                          <br />
-                          {s.lines[j].text}
-                        </>
-                      )}
-                    </p>
-                  ))}
-                </details>
-              ))}
-            </details>
-            {s.chapters.length > 0 && (
-              <details className="paper">
-                <summary>已确认的大纲与调研</summary>
-                {s.chapters.map((c, i) => (
-                  <p key={i}>
-                    {c.title} · {c.content}
                   </p>
                 ))}
-                {s.findings
-                  .filter((f) => !f.line)
-                  .map((f) => (
-                    <Evidence key={f.id} f={f} />
-                  ))}
               </details>
-            )}
-          </div>
-        </div>
-        <div className="bar">
-          <button onClick={() => pack(!cover)}>手动设计封面</button>
-          <div className="spacer" />
-          <button className="primary" onClick={() => act("package")}>
-            <Check />
-            确认稿件，给标题与封面建议
-          </button>
-        </div>
-        {(cover || s.pack) && <Cover s={s} />}
-      </fieldset>
+            ))}
+          </details>
+        </Modal>
+      )}
     </>
   );
 }

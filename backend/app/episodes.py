@@ -2,14 +2,14 @@ import time
 import logging
 from copy import deepcopy
 from threading import Lock
-from uuid import UUID
+from uuid import UUID, uuid4
 from fastapi import HTTPException, BackgroundTasks
 from sqlalchemy import select, update, func
 from sqlalchemy.orm import Session
 from pydantic import ValidationError
 from .model import ModelFailure
 from .storage import Episode
-from .workflow import initial, execute, command
+from .workflow import initial, execute, command, earlier_version
 
 
 def now():
@@ -139,6 +139,17 @@ def bind(app):
                 raise HTTPException(409, "本期已更新或正在处理，请刷新读取最新版本。")
             s = deepcopy(e.state)
             try:
+                if data.get("branch"):
+                    if s["stage"] == "draft":
+                        s = earlier_version(s, data["branch"])
+                        e = Episode(id=str(uuid4()), rev=0)
+                        db.add(e)
+                    else:
+                        # Navigating is read-only until the user actually submits edits.
+                        for _ in range(2):
+                            if data["branch"] == s["stage"]:
+                                break
+                            command(s, "back", data)
                 job = command(s, data["action"], data)
             except ValueError as exc:
                 raise HTTPException(

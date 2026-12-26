@@ -178,6 +178,38 @@ def batches(chapters, speed):
     return groups
 
 
+def earlier_version(source, stage):
+    """Start a new version from confirmed inputs, without touching the finished draft."""
+    require(
+        source["stage"] == "draft"
+        and source["chapters"]
+        and stage in ("choose", "outline", "evidence")
+    )
+    s = initial(source["text"] or source["brief"]["title"])
+    for key in (
+        "text",
+        "brief",
+        "intent",
+        "mode",
+        "direction",
+        "positioned",
+        "breakdown",
+        "referenceOriginal",
+    ):
+        if key in source:
+            s[key] = deepcopy(source[key])
+    s["stage"] = stage
+    if stage != "choose":
+        s["chapters"] = deepcopy(source["chapters"])
+        s["approved"] = deepcopy(source.get("approved", source["chapters"]))
+        s["queries"] = questions(s)
+        selected = source.get("final", {}).get("ids", [])
+        s["findings"] = [deepcopy(f) for f in source["findings"] if not f.get("line")]
+        for f in s["findings"]:
+            f["adopt"] = f["id"] in selected if selected else f["adopt"]
+    return s
+
+
 def command(s, action, p):
     stage = s["stage"]
     s["error"] = ""
@@ -201,6 +233,10 @@ def command(s, action, p):
         return
     if action == "intent" and stage in ("input", "choose"):
         s["text"] = initial(p["text"])["text"]
+        s["brief"] = Brief(
+            speed=s["brief"]["speed"], style=s["brief"]["style"]
+        ).model_dump()
+        s.update(chapters=[], findings=[], positioned=False, direction=None)
         return action
     if action in ("choose", "plan", "reference", "import", "critique") and stage in (
         "input",
@@ -216,11 +252,16 @@ def command(s, action, p):
         s["brief"] = Brief.model_validate(p["brief"]).model_dump()
         s["stage"] = "choose"
         if action == "choose":
+            s["positioned"] = p.get("positioned") is True
             return
         if action == "reference":
             require(s["mode"] == "reference")
             return action
         if action == "plan":
+            s["positioned"] = True
+            s["direction"] = (
+                p.get("direction") if p.get("direction") in (0, 1, 2, 3) else None
+            )
             require(
                 s["mode"] in ("create", "outline")
                 and all(
@@ -508,7 +549,9 @@ def execute(s, task, metrics):
                 b["title"] = title
         if r["options"]:
             b.update({k: r["options"][0][k] for k in ("title", "angle")})
-        s.update(stage="choose", intent=r, mode=r["mode"])
+        s.update(
+            stage="choose", intent=r, mode=r["mode"], positioned=False, direction=None
+        )
     if task == "reference":
         s.update(stage="reference", breakdown=r)
     if task == "plan":

@@ -57,11 +57,15 @@ export type Recent = {
 };
 export type Episode = Recent & {
   rev: number;
+  positioned?: boolean;
+  direction?: number | null;
+  final?: { chapters: Chapter[]; ids: number[] };
   text: string;
   mode: string;
   brief: Brief;
   error: string;
   intent?: {
+    seconds?: number;
     summary: string;
     question: string;
     options: { title: string; angle: string; hook: string }[];

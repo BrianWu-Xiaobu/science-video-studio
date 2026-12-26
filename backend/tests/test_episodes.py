@@ -524,3 +524,40 @@ def test_outline_keeps_explicit_title(studio, options):
     assert act("plan", brief=s["brief"], mode="outline")["stage"] == "outline"
     assert text in str(calls[-1])
     assert not workflow.supplied_title("参考《十万个为什么》写一篇科普")
+
+
+def test_v6_returns_to_confirmed_evidence_in_a_copy(studio):
+    act, get, client, calls, _ = studio
+    original = draft(act)
+    assert original["stage"] == "draft"
+    count = len(calls)
+    source = ROOT + "/" + original["id"]
+    r = client.post(
+        source,
+        json=dict(
+            rev=original["rev"],
+            action="save",
+            branch="evidence",
+            chapters=original["chapters"],
+            ids=[],
+        ),
+    )
+    assert r.status_code == 200, r.text
+    copy = r.json()
+    assert copy["id"] != original["id"]
+    assert copy["stage"] == "evidence" and copy["lines"] == []
+    assert not copy["findings"][0]["adopt"]
+    assert get() == original
+    assert len(calls) == count
+
+
+def test_v6_direction_reaches_the_director(studio):
+    act, _, _, calls, _ = studio
+    s = act("choose", mode="create", brief=BRIEF, positioned=True)
+    assert s["positioned"] and not calls
+    b = {**BRIEF, "angle": "请观众先猜答案，再做实验", "platform": "B站、小红书"}
+    result = act("plan", mode="create", direction=1, brief=b)
+    assert result["direction"] == 1
+    assert len(calls) == 1
+    assert calls[0][1]["angle"] == b["angle"]
+    assert calls[0][1]["platform"] == b["platform"]

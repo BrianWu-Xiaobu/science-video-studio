@@ -1,0 +1,7 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="14" height="14" viewBox="0 0 14 14" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="radio">
+<circle id="hover" opacity="0" cx="7" cy="7" r="12" fill="#F2F3F5"/>
+<rect id="radio_2" x="1" y="1" width="12" height="12" rx="6" fill="white" stroke-width="2" stroke="#E5E6EB"/>
+<rect id="explosion" width="14" height="14" rx="7" fill="#111111"/>
+</g>
+</svg>

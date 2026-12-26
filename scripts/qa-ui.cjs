@@ -50,7 +50,41 @@ async function main() {
   const err = [],
     posts = [];
   const get = (t) => p.getByText(t, { exact: true }).first();
-  const click = (t) => get(t).click();
+  const btn = (t) =>
+    p.getByRole("button", { name: t, exact: t === "保存" }).first();
+  const click = (t) => btn(t).click();
+  const chapter = (n) =>
+    p
+      .locator(".chapterList>div:nth-child(2) button")
+      .nth(n - 1)
+      .click();
+  const review = () => click("独立审稿");
+  const close = () => p.getByLabel("关闭", { exact: true }).click();
+  const line = (n) => p.getByLabel("编辑第" + n + "句").click();
+  const chooseLine = async (n) => {
+    await line(n);
+    await click("选择这句");
+  };
+  const plan = async () => {
+    await submit("下一步，选择角度");
+    await submit("确认角度，生成结构");
+  };
+  const outline = async () => {
+    await home("选题样例");
+    await submit("开始策划");
+    await plan();
+  };
+  const research = () => submit("确认结构，开始调研");
+  const question = p.getByLabel(/公开核查问题/);
+  const writing = () => submit("确认资料，写逐字稿");
+  const onScreen = async () =>
+    assert.ok(await p.evaluate(() => document.body.scrollWidth <= innerWidth));
+  const fullReview = async () => {
+    await review();
+    await submit("独立审全文");
+  };
+  const reload = () => p.reload({ waitUntil: "networkidle" });
+
   const box = p.getByLabel("创作素材");
   const file = p.locator("input[type=file]").first();
   let tests = 0,
@@ -77,20 +111,26 @@ async function main() {
     });
   });
   p.on("pageerror", (e) => err.push(e.message));
+  p.on("console", (m) => {
+    if (
+      m.type() === "error" &&
+      /same key|hydration failed|uncaught/i.test(m.text())
+    )
+      err.push(m.text().slice(0, 180));
+  });
   const home = async (t = "") => {
     await p.goto(app + "/", { waitUntil: "networkidle", timeout: 35000 });
     await box.fill(t);
   };
   const manual = async (t, m) => {
     await home(t);
-    await p.locator("article summary").first().click();
-    await click(m);
-    await get("先确定这期怎么讲").waitFor();
+    await p.getByLabel("任务类型").selectOption({ label: m });
+    await submit("开始策划");
   };
   const startOld = async () => {
     await manual("第一句。第二句。第三句。", "审旧稿或选段");
     await click("先选段，不审全文");
-    await get("逐字稿").waitFor();
+    await get("审阅逐字稿").waitFor();
   };
   const settle = async () => {
     await p.waitForTimeout(320);
@@ -108,6 +148,7 @@ async function main() {
       return;
     tests++;
     try {
+      await p.setViewportSize({ width: 1440, height: 960 });
       await fn();
       console.log("PASS", name);
     } catch (e) {
@@ -201,78 +242,116 @@ async function main() {
     });
     await testcase("validation", async () => {
       await home("资料全部不支持的测试");
-      await submit("分析意图");
+      await submit("开始策划");
       await p.getByLabel("目标观众").fill("");
-      assert.ok(await get("确认选题，拟结构").isDisabled());
+      assert.ok(await btn("下一步，选择角度").isDisabled());
       await p.getByLabel("目标观众").fill("初中生");
-      await submit("确认选题，拟结构");
-      const qs = p.getByLabel(/公开核查问题/);
-      for (const q of await qs.all()) await q.fill("");
-      assert.ok(await get("按这份结构查资料").isDisabled());
-      await qs.first().fill("错误结论");
-      await qs.last().fill("不可读");
-      await submit("按这份结构查资料");
+      await plan();
+      await click("编辑");
+      for (let i = 1; i <= 3; i++) {
+        await chapter(i);
+        await question.fill("");
+      }
+      assert.ok(await btn("确认结构，开始调研").isDisabled());
+      await question.fill("错误结论\n不可读");
+      await research();
       await p.getByText(/写稿至少需要一项资料/).waitFor();
-      assert.ok(await get("确认最终大纲，写稿并审稿").isDisabled());
-      await submit("返回调整问题");
-      assert.equal((await state()).stage, "outline");
+      assert.ok(await btn("确认资料，写逐字稿").isDisabled());
+      await click("上一步");
+      await get("章节大纲").waitFor();
     });
     await testcase("outline", async () => {
       await home("故事的开头");
-      await submit("分析意图");
-      await p.locator(".options button").last().click();
-      await p.locator("summary").filter({ hasText: "我的表达习惯" }).click();
-      await p.getByLabel("称呼、术语、禁用词等").fill("不用大家好");
-      await click("记在本浏览器");
-      await click("保存选择");
-      await settle();
-      assert.equal((await state()).brief.title, "另一颗球");
-      await submit("确认选题，拟结构");
-      await p.getByLabel("下移").first().click();
-      assert.equal(await p.getByLabel("章标题").first().inputValue(), "段落 2");
-      await p.getByLabel("上移").nth(1).click();
-      await click("加一章");
-      await p.getByLabel("章标题").last().fill("删掉");
-      await p.getByLabel("删章").last().click();
-      const questions = p.getByLabel(/公开核查问题/);
-      await questions.nth(1).fill("错误");
-      await questions.nth(2).fill("不可读");
+      await submit("开始策划");
+      await click("小红书");
+      await submit("下一步，选择角度");
+      for (let i = 0; i < 4; i++) {
+        await p.locator(".cards button").nth(i).click();
+        assert.equal(
+          await p.locator(".cards button").nth(i).getAttribute("aria-pressed"),
+          "true",
+        );
+      }
+      await p.locator(".cards button").nth(1).click();
+      await click("上一步");
+      await click("下一步，选择角度");
+      assert.equal(
+        await p.locator(".cards button").nth(1).getAttribute("aria-pressed"),
+        "true",
+      );
+      await submit("确认角度，生成结构");
+      const s = await state();
+      assert.equal(s.brief.title, "另一颗球");
+      assert.equal(s.brief.angle, "互动");
+      assert.equal(s.brief.platform, "B站、小红书");
+      await click("编辑");
+      await click("下移");
+      assert.equal(
+        await p.locator(".chapterList strong").first().innerText(),
+        "段落 2",
+      );
+      await click("上移");
+      await click("添加章节");
+      await p.getByLabel("章标题").fill("删掉");
+      await click("删章");
+      await chapter(2);
+      await click("编辑");
+      await question.fill("错误");
+      await chapter(3);
+      await question.fill("不可读");
       await submit("保存");
-      await p.reload({ waitUntil: "networkidle" });
-      assert.equal(await questions.nth(1).inputValue(), "错误");
-      await submit("按这份结构查资料");
-      let s = await state();
+      await reload();
+      await chapter(2);
+      await click("编辑");
+      assert.equal(await question.inputValue(), "错误");
+      await research();
       assert.deepEqual(
-        s.findings.map((f) => f.status),
+        (await state()).findings.map((f) => f.status),
         ["支持", "与原文冲突", "未能核实"],
       );
-      assert.equal(s.lines.length, 0);
-      const adopt = p.locator(".check input");
+      assert.equal((await state()).lines.length, 0);
+      const adopt = p.locator(".check input:enabled");
       assert.equal(await adopt.count(), 1);
-      await adopt.first().uncheck();
-      assert.ok(await get("确认最终大纲，写稿并审稿").isDisabled());
-      await adopt.first().check();
+      await adopt.uncheck();
+      assert.ok(await btn("确认资料，写逐字稿").isDisabled());
+      await adopt.check();
+      await click("核对引文");
+      await p.locator("dialog .source").waitFor();
+      await close();
+      await click("最终大纲");
       await submit("让编导按所选证据调整大纲");
+      await click("最终大纲");
       await click("还原调整前版本");
+      await close();
       await submit("保存");
-      await submit("确认最终大纲，写稿并审稿");
-      s = await state();
-      assert.equal(s.lines.length, 3);
-      assert.equal(s.review.comments.length, 3);
+      await writing();
+      const draft = await state();
+      assert.equal(draft.lines.length, 3);
+      assert.equal(draft.review.comments.length, 3);
       await p.locator(".tag").first().click();
-      assert.equal(await p.locator(".body .source").count(), 1);
+      assert.equal(await p.locator(".source").count(), 1);
+      await close();
+      await click("稿件工具");
       await p.getByLabel("看画面").check();
+      await close();
       assert.ok((await p.locator(".direction").count()) > 0);
+      await click("上一步");
+      await click("返回逐字稿");
+      assert.equal((await state()).runs.length, draft.runs.length);
     });
     await testcase("resume", async () => {
       await home("长篇");
-      await submit("分析意图");
-      await p.getByLabel("本期标题").fill("超时测试");
+      await submit("开始策划");
+      await btn("自定义").click();
       await p.getByLabel("时长（秒）").fill("900");
-      await submit("确认选题，拟结构");
-      await submit("按这份结构查资料");
-      await submit("确认最终大纲，写稿并审稿");
-      await p.reload({ waitUntil: "networkidle" });
+      await submit("下一步，选择角度");
+      await click("编辑");
+      await p.getByLabel("本期标题").fill("超时测试");
+      await click("完成");
+      await submit("确认角度，生成结构");
+      await research();
+      await writing();
+      await reload();
       await submit("从第 2 章续写");
       const s = await state();
       assert.equal(s.stage, "draft");
@@ -284,25 +363,26 @@ async function main() {
     });
     await testcase("edits", async () => {
       await startOld();
-      p.once("dialog", async (d) => d.accept("第一句"));
-      await p.getByText("锁定", { exact: true }).first().click();
-      await settle();
-      await p.getByLabel("编辑第1句").click();
-      await p.locator(".sentence textarea").fill("替换");
-      await click("保存并标记复核");
-      await p.locator("article [role=alert]").waitFor();
-      assert.equal((await state()).lines[0].text, "第一句。");
+      await line(1);
+      p.once("dialog", (d) => d.accept("第一句"));
+      await submit("锁定");
+      await line(1);
+      await p.locator("dialog textarea").fill("替换");
+      assert.ok(await btn("保存并标记复核").isDisabled());
       await click("取消");
-      await p.getByLabel("选择第2句").check();
+      await chooseLine(2);
       await submit("只审这 1 句");
       assert.deepEqual((await state()).reviewScope, [2]);
-      await submit("独立审全文");
+      await fullReview();
+      await review();
       await submit("忽略");
+      await review();
       assert.equal(await p.locator(".note").count(), 2);
       await p.getByLabel("选择建议2").check();
       await submit("预览所选修改");
       assert.equal((await state()).lines[1].text, "第二句。");
       await submit("放弃");
+      await review();
       await p.getByLabel("选择建议2").check();
       await p.getByLabel("选择建议3").check();
       await submit("预览所选修改");
@@ -311,19 +391,20 @@ async function main() {
       assert.equal(s.lines[0].text, "第一句。");
       assert.equal(s.lines[1].text, "改过的第二句。");
       assert.equal(s.history.length, 2);
-      await click("历史版本 · 2");
-      await p.locator(".draftgrid details details summary").first().click();
+      await click("稿件工具");
+      await get("历史版本 · 2").click();
+      await p.locator("dialog details details summary").first().click();
       assert.ok((await p.locator("del").count()) >= 2);
     });
     await testcase("preserveNotes", async () => {
       await startOld();
-      await submit("独立审全文");
-      await p.getByLabel("编辑第1句").click();
-      await p.locator(".sentence textarea").fill("改写第一句。");
-      await p.reload({ waitUntil: "networkidle" });
-      await p.locator(".sentence textarea").waitFor();
+      await fullReview();
+      await line(1);
+      await p.locator("dialog textarea").fill("改写第一句。");
+      await reload();
+      await p.locator("dialog textarea").waitFor();
       assert.equal(
-        await p.locator(".sentence textarea").inputValue(),
+        await p.locator("dialog textarea").inputValue(),
         "改写第一句。",
       );
       await submit("保存并标记复核");
@@ -331,47 +412,85 @@ async function main() {
     });
     await testcase("flags", async () => {
       await startOld();
-      await submit("独立审全文");
+      await fullReview();
+      await review();
       await submit("联网复核这句");
       await submit("关联到这一句");
-      assert.equal(await p.locator("#line1 small.bad").count(), 0);
+      assert.equal(await p.locator("#line1 .bad").count(), 0);
     });
     await testcase("files", async () => {
       await startOld();
-      await submit("确认稿件，给标题与封面建议");
-      for (const t of [
-        "纯口播 TXT",
-        "带来源 MD",
-        "分镜",
-        "下载 PNG",
-        "下载 PNG",
-      ]) {
+      await submit("确认稿件，制作封面");
+      await click("调整排版");
+      await p.getByLabel("文字位置").selectOption("右对齐");
+      await click("完成");
+      await click("换底图");
+      await p
+        .locator("dialog input[type=file]")
+        .setInputFiles("frontend/public/v6/Hello.png");
+      await p.locator("dialog").waitFor({ state: "hidden" });
+      await p.getByLabel("封面文案").fill("今晚的月亮");
+      await click("确认封面，查看下载");
+      await reload();
+      const {
+        unzipSync,
+        strFromU8,
+      } = require("../frontend/node_modules/fflate");
+      const download = async (t) => {
         const [d] = await Promise.all([p.waitForEvent("download"), click(t)]);
-        const b = fs.readFileSync(await d.path());
-        if (t === "下载 PNG") {
-          const vertical = await get("改为横版").isVisible();
-          assert.equal(b.readUInt32BE(16), vertical ? 1080 : 1600);
-          assert.equal(b.readUInt32BE(20), vertical ? 1920 : 900);
-          if (!vertical) {
-            await p.locator("input[type=file]").setInputFiles(await d.path());
-            await click("改为竖版");
-          }
-        } else assert.ok(b.toString().includes("第二句。"));
+        return fs.readFileSync(await d.path());
+      };
+      const bundle = unzipSync(await download("下载压缩包"));
+      assert.equal(Object.keys(bundle).length, 6);
+      assert.ok(strFromU8(bundle["纯口播逐字稿.txt"]).includes("第二句。"));
+      assert.ok(
+        strFromU8(bundle["带引用稿与来源清单.md"]).includes("引用与边界"),
+      );
+      const xml = strFromU8(
+        unzipSync(bundle["分镜脚本.xlsx"])["xl/worksheets/sheet1.xml"],
+      );
+      assert.ok(xml.includes("第二句。") && xml.includes("预计时间"));
+      for (const [key, w, h] of [
+        ["横版-16x9.png", 1920, 1080],
+        ["竖版-9x16.png", 1080, 1920],
+        ["标准-4x3.png", 1440, 1080],
+      ]) {
+        const buf = Buffer.from(bundle[key]);
+        assert.equal(buf.readUInt32BE(16), w);
+        assert.equal(buf.readUInt32BE(20), h);
       }
+      await p.locator(".bundle input").first().uncheck();
+      assert.equal(
+        Object.keys(unzipSync(await download("下载压缩包"))).length,
+        5,
+      );
+      assert.ok(
+        (await download("下载纯口播逐字稿")).toString().includes("第二句。"),
+      );
+      await click("返回调整封面");
+      assert.equal(await p.getByLabel("封面文案").inputValue(), "今晚的月亮");
     });
     await testcase("mobile", async () => {
       await p.setViewportSize({ width: 375, height: 800 });
-      await startOld();
-      await submit("独立审全文");
-      assert.ok(
-        await p.evaluate(() => document.body.scrollWidth <= innerWidth),
-      );
+      await home();
+      await onScreen();
       await p.getByLabel("打开导航").click();
       await click("新建创作");
-      assert.ok(
-        await p.evaluate(() => document.body.scrollWidth <= innerWidth),
-      );
-      await p.setViewportSize({ width: 1350, height: 900 });
+      await box.fill("在移动设备上写作");
+      await submit("开始策划");
+      await onScreen();
+      await submit("下一步，选择角度");
+      await onScreen();
+      await submit("确认角度，生成结构");
+      await onScreen();
+      await research();
+      await onScreen();
+      await writing();
+      await onScreen();
+      await click("手动设计封面");
+      await onScreen();
+      await click("确认封面，查看下载");
+      await onScreen();
     });
     await testcase("stale", async () => {
       await startOld();
@@ -389,34 +508,27 @@ async function main() {
       );
       await other.goto(p.url(), { waitUntil: "networkidle" });
       await p.getByLabel("编辑第1句").click();
-      await p.locator(".sentence textarea").fill("更新的第一句。");
+      await p.locator("dialog textarea").fill("更新的第一句。");
       await submit("保存并标记复核");
       await other.getByLabel("编辑第1句").click();
-      await other.locator(".sentence textarea").fill("过时内容。");
+      await other.locator("dialog textarea").fill("过时内容。");
       await other.getByText("保存并标记复核").click();
       await other.locator("article [role=alert]").waitFor({ timeout: 5000 });
       assert.equal((await state()).lines[0].text, "更新的第一句。");
       await other.close();
     });
     await testcase("reuse", async () => {
-      await home("查三个问题");
-      await submit("分析意图");
-      await submit("确认选题，拟结构");
-      await submit("按这份结构查资料");
+      await outline();
+      await research();
       await p.locator(".check input").first().uncheck();
-      await submit("返回调整问题");
-      await p
-        .getByLabel(/公开核查问题/)
-        .last()
-        .fill("新问题");
-      await p.reload({ waitUntil: "networkidle" });
-      assert.equal(
-        await p
-          .getByLabel(/公开核查问题/)
-          .last()
-          .inputValue(),
-        "新问题",
-      );
+      await click("上一步");
+      await chapter(3);
+      await click("编辑");
+      await question.fill("新问题");
+      await reload();
+      await chapter(3);
+      await click("编辑");
+      assert.equal(await question.inputValue(), "新问题");
       await submit("只核查变动和未核实项");
       const current = await state();
       assert.deepEqual(
@@ -424,25 +536,30 @@ async function main() {
         [false, true, true],
       );
       assert.equal(current.findings.at(-1).question, "新问题");
-      await submit("返回调整问题");
-      await submit("沿用资料，不调用模型");
+      await click("上一步");
+      await click("沿用资料，不调用模型");
       assert.equal((await state()).runs.length, current.runs.length);
-      await submit("返回调整问题");
+      await click("上一步");
       await submit("全部重新检索");
       assert.equal((await state()).runs.length, current.runs.length + 1);
+      await click("补充资料");
+      await p.locator("dialog textarea").fill("新加问题");
+      await click("加入待查问题");
+      await submit("只核查变动和未核实项");
+      assert.equal((await state()).findings.length, 4);
     });
     await testcase("prefs", async () => {
-      await home("选题偏好");
-      await submit("分析意图");
-      await p.locator("summary").filter({ hasText: "表达习惯" }).click();
+      await home("偏好");
+      await submit("开始策划");
+      await click("创作设置");
       await p.getByLabel("语速（字 / 分）").fill("270");
       await p.getByLabel("称呼、术语、禁用词等").fill("直接说主题");
       await click("记在本浏览器");
-      await click("保存选择");
-      await settle();
+      await click("完成");
+      await submit("保存选择");
       await home("下一期");
-      await submit("分析意图");
-      await p.locator("summary").filter({ hasText: "表达习惯" }).click();
+      await submit("开始策划");
+      await click("创作设置");
       assert.equal(await p.getByLabel("语速（字 / 分）").inputValue(), "250");
       await click("使用已存习惯");
       assert.equal(await p.getByLabel("语速（字 / 分）").inputValue(), "270");
@@ -455,7 +572,7 @@ async function main() {
     await testcase("disconnect", async () => {
       await home("模拟断线");
       const n = posts.length;
-      await click("分析意图");
+      await click("开始策划");
       await p.locator("article .running[role=status]").waitFor();
       disconnected = true;
       try {
@@ -466,20 +583,21 @@ async function main() {
       } finally {
         disconnected = false;
       }
-      await get("先确定这期怎么讲").waitFor();
+      await get("这期视频，想讲给谁听？").waitFor();
       assert.equal(posts.length - n, 2);
       assert.equal((await state()).runs.length, 1);
     });
     await testcase("evidenceHistory", async () => {
       await startOld();
-      await p.getByLabel("选择第1句").check();
+      await chooseLine(1);
       await submit("联网复核选句");
+      await close();
       await p.getByLabel("编辑第1句").click();
-      await p.locator(".sentence textarea").fill("不同的内容");
+      await p.locator("dialog textarea").fill("不同的内容");
       await submit("保存并标记复核");
       assert.ok((await state()).findings[0].stale);
       assert.equal(await get("关联到这一句").count(), 0);
-      await p.getByLabel("选择第1句").check();
+      await chooseLine(1);
       await submit("联网复核选句");
       await submit("关联到这一句");
       assert.deepEqual((await state()).lines[0].refs, [2]);
