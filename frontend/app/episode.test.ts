@@ -39,3 +39,20 @@ it("exports multiple verified references, their locations, and uncertainty", () 
   expect(md).not.toContain("不可引用");
   expect(md).not.toContain("依据3");
 });
+
+import { writingGroups, writeInterrupted, type Chapter } from "./episode";
+it("shows the server's chapter batches and distinguishes an interrupted write", () => {
+  const chapters = [90, 110, 155, 105, 140].map(
+    (seconds) => ({ seconds }) as Chapter,
+  );
+  expect(writingGroups(chapters, 250)).toEqual([[1, 2], [3, 4], [5]]);
+  const s = {
+    stage: "evidence",
+    job: "",
+    error: "timeout",
+    runs: [{ task: "write", ok: false }],
+  } as Episode;
+  expect(writeInterrupted(s)).toBe(true);
+  expect(writeInterrupted({ ...s, job: "write" })).toBe(false);
+  expect(writeInterrupted({ ...s, stage: "draft" })).toBe(false);
+});

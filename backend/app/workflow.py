@@ -117,9 +117,30 @@ def change(s, edits, label):
     s.update(review=None, preview=[], ignored=[], pack=None)
 
 
+def batches(chapters, speed):
+    """Keep whole chapters together. One isolated draft request per group."""
+    groups = []
+    seconds = 0
+    for n, c in enumerate(chapters, 1):
+        if not groups or (seconds + c["seconds"]) * speed > 1100 * 60:
+            groups.append([])
+            seconds = 0
+        groups[-1].append(n)
+        seconds += c["seconds"]
+    return groups
+
+
 def command(s, action, p):
     stage = s["stage"]
     s["error"] = ""
+    if action == "resume":
+        require(stage == "evidence" and s.get("writing") and s.get("final"))
+        require(
+            s["chapters"] == s["final"]["chapters"]
+            and [f["id"] for f in chosen(s)] == s["final"]["ids"],
+            "大纲或资料已改变，请重新确认。",
+        )
+        return "write"
     if action == "store" and stage == "input":
         s["text"] = initial(p["text"])["text"]
         return
@@ -177,6 +198,10 @@ def command(s, action, p):
         )
         return
     if action == "back" and stage in ("evidence", "outline", "reference"):
+        if s.get("writing", {}).get("lines"):
+            require(p.get("discard_partial") is True, "返回前请确认是否放弃已写章节。")
+        s.pop("writing", None)
+        s.pop("final", None)
         if "chapters" in p:
             set_plan(s, p)
         s["stage"] = "outline" if stage == "evidence" else "choose"
@@ -199,14 +224,24 @@ def command(s, action, p):
         for f in s["findings"]:
             f["adopt"] = f["id"] in p["ids"]
             require(not f["adopt"] or valid(f), "存在不可用的资料。")
+        final = dict(chapters=deepcopy(s["chapters"]), ids=[f["id"] for f in chosen(s)])
+        if s.get("writing") and (final != s.get("final") or action == "refine"):
+            require(
+                not s["writing"]["lines"] or p.get("discard_partial") is True,
+                "修改写稿依据前请确认是否放弃已写章节。",
+            )
+            s.pop("writing")
+            s.pop("final", None)
         if action == "save":
             return
         require(chosen(s), "没有可采纳的资料，请调整问题后重查。")
         if action == "refine":
             return action
-        s["final"] = dict(
-            chapters=deepcopy(s["chapters"]), ids=[f["id"] for f in chosen(s)]
-        )
+        s["final"] = final
+        if not s.get("writing"):
+            s["writing"] = dict(
+                groups=batches(s["chapters"], s["brief"]["speed"]), done=0, lines=[]
+            )
         return action
     require(stage == "draft")
     if action == "review":
@@ -305,16 +340,20 @@ def material(s, task):
             ],
         }
     if task == "write":
+        w = s["writing"]
+        group = w["groups"][w["done"]]
+        outline = s["final"]["chapters"]
+        seconds = sum(outline[i - 1]["seconds"] for i in group)
         return {
             **b,
-            "seconds": sum(c["seconds"] for c in s["final"]["chapters"]),
-            "target": round(
-                sum(c["seconds"] for c in s["final"]["chapters"]) * b["speed"] / 60
-            ),
+            "seconds": seconds,
+            "target": round(seconds * b["speed"] / 60),
+            "write_chapters": group,
             "outline": [
-                {k: v for k, v in c.items() if k != "questions"}
-                for c in s["final"]["chapters"]
+                dict(chapter=i, **{k: v for k, v in c.items() if k != "questions"})
+                for i, c in enumerate(outline, 1)
             ],
+            "previous_ending": [l["text"] for l in w["lines"][-4:]],
             "evidence": bounds(s),
         }
     if task == "package":
@@ -354,6 +393,8 @@ def material(s, task):
 
 def execute(s, task, metrics):
     payload = material(s, task)
+    if task == "write":
+        metrics.update(target=payload["target"], chapters=payload["write_chapters"])
     r = ask("check" if task == "recheck" else task, payload, metrics)
     if task == "intent":
         b = s["brief"]
@@ -382,8 +423,7 @@ def execute(s, task, metrics):
     if task == "write":
         lines = r["lines"]
         require(
-            sorted(set(l["chapter"] for l in lines))
-            == list(range(1, len(s["chapters"]) + 1))
+            sorted(set(l["chapter"] for l in lines)) == payload["write_chapters"]
             and lines == sorted(lines, key=lambda l: l["chapter"]),
             "章节未完整覆盖，未采用本次写稿。",
         )
@@ -394,8 +434,14 @@ def execute(s, task, metrics):
                 and (l["kind"] != "事实" or l["refs"]),
                 "发现无依据的事实或错误引用，已拦截本次写稿。",
             )
-        require(any(l["refs"] for l in lines), "全文缺乏引用，已拦截。")
-        s.update(lines=lines, stage="draft", scope=[])
+        w = s["writing"]
+        w["lines"].extend(lines)
+        w["done"] += 1
+        if w["done"] < len(w["groups"]):
+            return "write"
+        require(any(l["refs"] for l in w["lines"]), "全文缺乏引用，已拦截。")
+        s.update(lines=w["lines"], stage="draft", scope=[])
+        s.pop("writing")
         snapshot(s, "初稿")
         return "review"
     if task == "review":

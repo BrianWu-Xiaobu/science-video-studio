@@ -134,6 +134,19 @@ def run_model(data: Input, metrics=None):
     return interpret(data, invoke(result_type, body, search, metrics))
 
 
+def task_timeout(task, target=0):
+    # Structured scripts include a shot and citations for each spoken line.
+    if task == "write":
+        return min(900, max(240, 90 + round(target * 0.18)))
+    return {
+        "review": 300,
+        "check": 300,
+        "recheck": 300,
+        "plan": 180,
+        "refine": 180,
+    }.get(task, 120)
+
+
 def invoke(result_type, body, search, metrics=None):
     m = metrics if metrics is not None else {}
     model = os.getenv("STUDIO_MODEL", "").strip()
@@ -208,6 +221,10 @@ def invoke(result_type, body, search, metrics=None):
             args.extend(["--disable", feature])
         if model:
             args.extend(["-m", model])
+        default_limit = task_timeout(
+            m.get("task", "check" if search else ""), m.get("target", 0)
+        )
+        m["limit"] = float(os.getenv("STUDIO_TIMEOUT", str(default_limit)))
         started = monotonic()
         m["attempts"] = 1
         try:
@@ -217,12 +234,13 @@ def invoke(result_type, body, search, metrics=None):
                 input=body,
                 text=True,
                 capture_output=True,
-                timeout=float(os.getenv("STUDIO_TIMEOUT", "180" if search else "100")),
+                timeout=m["limit"],
                 env=env,
             )
         except subprocess.TimeoutExpired:
+            m["timed_out"] = True
             raise ModelFailure(
-                "等待时间过长，已停止。原稿仍在，可稍后重新尝试。"
+                f"本次调用超过 {m['limit']:g} 秒，已停止，没有自动重试。"
             ) from None
         finally:
             m["duration"] = round(monotonic() - started, 2)

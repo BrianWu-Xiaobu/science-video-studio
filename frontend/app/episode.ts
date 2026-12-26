@@ -47,6 +47,7 @@ export type Sentence = {
   pending?: boolean;
 };
 export type Recent = {
+  recoveredFrom?: string;
   id: string;
   updated: number;
   stage: string;
@@ -66,6 +67,7 @@ export type Episode = Recent & {
   };
   breakdown?: { technique: string; steps: string[]; reusable: string };
   chapters: Chapter[];
+  writing?: { groups: number[][]; done: number; lines: Sentence[] };
   queries?: { question: string }[];
   approved?: Chapter[];
   beforeRefine?: Chapter[];
@@ -74,6 +76,8 @@ export type Episode = Recent & {
   runs: {
     task: string;
     duration: number;
+    chapters?: number[];
+    timed_out?: boolean;
     input_tokens: number;
     output_tokens: number;
     cached_input_tokens: number;
@@ -132,16 +136,27 @@ export function download(name: string, url: string) {
   link.download = name.replace(/[\\/:*?"<>|]/g, "_");
   link.click();
 }
+export function reviewFlags(s: Episode) {
+  return new Set(
+    s.review?.comments.filter((c) => c.recheck).map((c) => c.line) ?? [],
+  );
+}
 export function manuscript(s: Episode, format: "txt" | "md" | "board") {
   const md = format === "md";
+  const flags = reviewFlags(s);
   const ids = new Set(s.lines.flatMap((l) => l.refs));
   const body = s.lines
     .map(
-      (l) =>
+      (l, i) =>
         l.text.trim() +
         (md
-          ? l.refs.map((i) => "【源" + i + "】").join("") +
-            (l.pending ? "【待复核】" : "")
+          ? (l.kind === "推论" ? "【推论】" : "") +
+            l.refs
+              .map(
+                (id) => (l.kind === "推论" ? "【推论依据" : "【源") + id + "】",
+              )
+              .join("") +
+            (l.pending || flags.has(i + 1) ? "【待复核】" : "")
           : format === "board"
             ? "\n画面 · " + (l.visual || "待补")
             : ""),
@@ -190,5 +205,27 @@ export function manuscript(s: Episode, format: "txt" | "md" | "board") {
             .join("\n\n"),
       )
       .join("\n\n")
+  );
+}
+
+export function writingGroups(chapters: Chapter[], speed: number) {
+  const groups: number[][] = [];
+  let seconds = 0;
+  chapters.forEach((chapter, n) => {
+    if (!groups.length || (seconds + chapter.seconds) * speed > 1100 * 60) {
+      groups.push([]);
+      seconds = 0;
+    }
+    groups[groups.length - 1].push(n + 1);
+    seconds += chapter.seconds;
+  });
+  return groups;
+}
+export function writeInterrupted(s: Episode) {
+  const last = s.runs.at(-1);
+  return (
+    s.stage === "evidence" &&
+    !s.job &&
+    !!(s.writing || (s.error && last?.task === "write" && !last.ok))
   );
 }

@@ -257,3 +257,83 @@ def test_matching_a_formula_does_not_auto_adopt_derived_result(studio):
     )
     f = evidence(act)["findings"][0]
     assert f["derived"] and not f["adopt"] and f["sources"][0]["verified"]
+
+
+def test_long_draft_resume_preserves_approved_chapters(studio, monkeypatch):
+    act, get, _, calls, answers = studio
+    chapters = [
+        dict(CH, seconds=n, questions=CH["questions"] if i == 0 else [])
+        for i, n in enumerate([90, 110, 155, 105, 140])
+    ]
+    answers["plan"] = dict(chapters=chapters)
+    act("plan", mode="create", brief=dict(BRIEF, seconds=600))
+    act("check", chapters=chapters)
+    writes = []
+
+    def writer(task, payload, m):
+        if task == "review":
+            assert len(payload["lines"]) == 5
+            return {"summary": "完成", "comments": []}
+        assert task == "write"
+        ids = payload["write_chapters"]
+        writes.append(ids)
+        if len(writes) == 2:
+            raise ModelFailure("超时")
+        if ids[0] > 1:
+            assert payload["previous_ending"][-1] == f"第{ids[0] - 1}章"
+        return dict(
+            lines=[dict(SCRIPT["lines"][0], chapter=i, text=f"第{i}章") for i in ids]
+        )
+
+    monkeypatch.setattr(workflow, "ask", writer)
+    failed = act("write", chapters=chapters, ids=[1])
+    assert failed["error"] == "超时" and not failed["job"] and not failed["lines"]
+    assert failed["writing"]["done"] == 1
+    assert len(get()["writing"]["lines"]) == 2
+    assert writes == [[1, 2], [3, 4]]
+    changed = deepcopy(chapters)
+    changed[0]["title"] = "新标题"
+    act("write", 422, chapters=changed, ids=[1])
+    act("back", 422, chapters=chapters)
+    act("resume", 403, consent=False)
+    assert get()["rev"] == failed["rev"]
+    s = act("resume")
+    assert writes == [[1, 2], [3, 4], [3, 4], [5]]
+    assert (
+        s["stage"] == "draft"
+        and "writing" not in s
+        and s["review"]["summary"] == "完成"
+    )
+    assert [l["chapter"] for l in s["lines"]] == [1, 2, 3, 4, 5]
+    assert [r["task"] for r in s["runs"]] == [
+        "plan",
+        "check",
+        "write",
+        "write",
+        "write",
+        "write",
+        "review",
+    ]
+    act("resume", 422)
+
+
+def test_write_timeout_is_specific_and_has_no_automatic_retry(studio):
+    act, get, _, calls, answers = studio
+    act("resume", 422)
+    evidence(act)
+    answers["write"] = ModelFailure("本次调用超时")
+    first = act("write", ids=[1], **PLAN)
+    assert not first["writing"]["lines"] and not first["job"]
+    assert first["final"]["ids"] == [1]
+    assert len(calls) == 3 and get()["runs"][-1]["ok"] is False
+    answers["write"] = SCRIPT
+    assert act("resume")["review"] == REVIEW
+    assert len(calls) == 5
+
+
+def test_time_budget():
+    from app.model import task_timeout
+
+    assert task_timeout("write", 1083) > 100
+    assert task_timeout("write", 2500) > task_timeout("write", 1083)
+    assert task_timeout("review") >= 240

@@ -104,7 +104,9 @@ def bind(app):
                     id=e.id,
                     updated=e.updated,
                     stage=e.state["stage"],
-                    title=e.state["brief"]["title"] or e.state["text"][:50],
+                    title=("长稿副本 · " if e.state.get("recoveredFrom") else "")
+                    + (e.state["brief"]["title"] or e.state["text"][:50]),
+                    recoveredFrom=e.state.get("recoveredFrom"),
                     job=e.job,
                 )
                 for e in db.scalars(select(Episode).order_by(Episode.updated.desc()))

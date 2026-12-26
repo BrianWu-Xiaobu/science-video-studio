@@ -24,6 +24,8 @@ import {
   jobs,
   toggle,
   getTitle,
+  writingGroups,
+  writeInterrupted,
 } from "./episode";
 import { Evidence } from "./evidence";
 import Draft from "./editor";
@@ -56,13 +58,18 @@ function Progress({ s }: { s: Episode }) {
     <div className="running" role="status">
       <LoaderCircle />
       <div>
-        <b>{jobs[s.job]}</b> · {elapsed} 秒<br />
+        <b>{jobs[s.job]}</b> · {s.job === "write" ? "本批 " : ""}
+        {elapsed} 秒<br />
         <small>
-          {checking
-            ? "正在核查 " +
-              s.queries?.length +
-              " 个问题。核查完成后，你可以先看原文，再决定是否写稿。"
-            : "可以离开本页，完成后自动保存。"}
+          {s.job === "write" && s.writing
+            ? "正在写第 " +
+              s.writing.groups[s.writing.done].join("、") +
+              " 章。每批完成后自动保存，全部写完再独立审稿。"
+            : checking
+              ? "正在核查 " +
+                s.queries?.length +
+                " 个问题。核查完成后，你可以先看原文，再决定是否写稿。"
+              : "可以离开本页，完成后自动保存。"}
         </small>
       </div>
     </div>
@@ -168,6 +175,9 @@ export default function Home() {
     }
   }
   const key = s ? s.id + "-" + s.rev : "home";
+  const recovered = s && list.find((x) => x.recoveredFrom === s.id);
+  const activeStage =
+    s && (s.job === "write" || s.writing) ? "draft" : s?.stage;
   return (
     <div className="desk">
       {menu && (
@@ -237,10 +247,28 @@ export default function Home() {
                   ? ["choose", "draft"]
                   : ["choose", "outline", "evidence", "draft"]
               ).map((k, i) => (
-                <span key={k} className={s.stage === k ? "here" : ""}>
+                <span key={k} className={activeStage === k ? "here" : ""}>
                   {i + 1}　{stages[k]}
                 </span>
               ))}
+            </div>
+          )}
+          {recovered && writeInterrupted(s) && (
+            <div className="running">
+              <div>
+                <strong>已用这份大纲和资料另存长稿副本</strong>
+                <br />
+                原来的写稿记录仍保留在这里，查看副本不会调用模型。
+              </div>
+              <button onClick={() => open(recovered.id)}>
+                查看已完成的初稿
+              </button>
+            </div>
+          )}
+          {s?.recoveredFrom && (
+            <div className="running">
+              <div>长稿副本 · 采用原来确认的大纲和资料，原项目保持不变。</div>
+              <button onClick={() => open(s.recoveredFrom!)}>查看原项目</button>
             </div>
           )}
           {error && (
@@ -251,6 +279,7 @@ export default function Home() {
           )}
           {!error &&
             s?.error &&
+            !writeInterrupted(s) &&
             !(s.stage === "outline" && s.runs.at(-1)?.task === "check") && (
               <div role="alert">{s.error}</div>
             )}
@@ -291,7 +320,8 @@ export default function Home() {
               <summary>调用记录 · {s.runs.length} 次</summary>
               {s.runs.map((r, i) => (
                 <p key={i}>
-                  {jobs[r.task]} ·{" "}
+                  {jobs[r.task]}{" "}
+                  {r.chapters ? "第 " + r.chapters.join("、") + " 章" : ""} ·{" "}
                   {r.recovered ? "从实测记录恢复" : r.ok ? "完成" : "未完成"} ·{" "}
                   {r.duration || 0}s · 输入 {r.input_tokens ?? "—"} / 缓存{" "}
                   {r.cached_input_tokens ?? "—"} / 输出 {r.output_tokens ?? "—"}{" "}
@@ -682,6 +712,35 @@ function Outline({ s, act }: Props) {
   }
   const last = s.runs.at(-1);
   const failed = !final && s.error && last?.task === "check" && !last.ok;
+  const interrupted = writeInterrupted(s);
+  const changed =
+    JSON.stringify(chapters) !== JSON.stringify(s.chapters) ||
+    s.findings.some((f) => ids.includes(f.id) !== f.adopt);
+  const groups = writingGroups(chapters, s.brief.speed);
+  const w = s.writing;
+  const completed = w?.groups.slice(0, w.done).flat() ?? [];
+  const missing = chapters.flatMap((_, i) =>
+    s.findings.some((f) => ids.includes(f.id) && f.chapter === i + 1)
+      ? []
+      : [i + 1],
+  );
+  function submit(action: string) {
+    const discard =
+      !!completed.length &&
+      (changed || action === "back" || action === "refine");
+    if (
+      discard &&
+      !window.confirm(
+        "改变大纲或资料后，已写章节将无法接着使用。确定放弃已写内容吗？",
+      )
+    )
+      return;
+    if (action === "write" && w && !changed) {
+      act("resume");
+      return;
+    }
+    act(action, { chapters, ids, discard_partial: discard });
+  }
   const count = chapters
     .flatMap((c) => c.questions)
     .filter((q) => q.trim()).length;
@@ -692,6 +751,82 @@ function Outline({ s, act }: Props) {
   }
   return (
     <>
+      {interrupted && (
+        <div role="alert" className="failure">
+          <div>
+            <strong>逐字稿未写完</strong>
+            <p>
+              {s.error.includes("等待时间过长")
+                ? "上一次写稿在 " +
+                  Math.round(last?.duration || 0) +
+                  " 秒时超时。"
+                : s.error}
+            </p>
+            <p>
+              大纲和资料已保存。
+              {completed.length
+                ? "已保存 " +
+                  completed.length +
+                  " 章，下次从第 " +
+                  (completed.length + 1) +
+                  " 章继续。"
+                : "暂无可用稿件，不需要重新查资料。"}
+              独立审稿尚未开始。
+            </p>
+            <small>
+              将使用账号额度完成剩余{" "}
+              {groups.length - (changed ? 0 : (w?.done ?? 0))} 批写稿和 1
+              次审稿。
+            </small>
+          </div>
+          <button
+            className="primary"
+            disabled={changed || !ids.length}
+            onClick={() => submit("write")}
+          >
+            {changed
+              ? "请在下方确认改动"
+              : completed.length
+                ? "从第 " + (completed.length + 1) + " 章续写"
+                : "只重试写稿，完成后审稿"}
+          </button>
+        </div>
+      )}
+      {w && (
+        <section className="paper">
+          <h2>
+            写稿进度 · 已保存 {completed.length} / {chapters.length} 章
+          </h2>
+          <progress
+            max={chapters.length}
+            value={completed.length}
+            style={{ width: "100%", accentColor: "var(--green)" }}
+          />
+          {chapters.map((c, i) => (
+            <div key={i}>
+              {completed.includes(i + 1) ? (
+                <details>
+                  <summary>
+                    已保存 · 第 {i + 1} 章　{c.title}
+                  </summary>
+                  {w.lines
+                    .filter((l) => l.chapter === i + 1)
+                    .map((l, n) => (
+                      <p key={n}>{l.text}</p>
+                    ))}
+                </details>
+              ) : (
+                <p>
+                  {s.job === "write" && w.groups[w.done].includes(i + 1)
+                    ? "写作中"
+                    : "待写"}{" "}
+                  · 第 {i + 1} 章　{c.title}
+                </p>
+              )}
+            </div>
+          ))}
+        </section>
+      )}
       {failed && (
         <div role="alert" className="failure">
           <div>
@@ -715,7 +850,13 @@ function Outline({ s, act }: Props) {
           </button>
         </div>
       )}
-      <h1>{final ? "核对资料，定下最终大纲" : "这期分几段讲？"}</h1>
+      <h1>
+        {s.job === "write"
+          ? "已确认的资料与大纲"
+          : final
+            ? "核对资料，定下最终大纲"
+            : "这期分几段讲？"}
+      </h1>
       <p>
         {s.brief.title} · {s.brief.audience} · {s.brief.platform}
       </p>
@@ -725,6 +866,12 @@ function Outline({ s, act }: Props) {
             已选 {ids.length} / {s.findings.length}{" "}
             项。引文已匹配不代表结论一定成立。请核对条件，勾选可用于写稿的说法。
           </p>
+          {!!missing.length && (
+            <p className="bad">
+              第 {missing.join("、")}{" "}
+              章没有直接选中的资料。可以勾选适用来源或调整大纲，未采纳的结论不会作为写稿依据。
+            </p>
+          )}
           {s.findings.map((f) => (
             <section className="paper" key={f.id}>
               <Evidence f={f} />
@@ -743,10 +890,7 @@ function Outline({ s, act }: Props) {
           <div className="bar">
             <h2>最终大纲</h2>
             <div className="spacer" />
-            <button
-              disabled={!ids.length}
-              onClick={() => act("refine", { ids, chapters })}
-            >
+            <button disabled={!ids.length} onClick={() => submit("refine")}>
               让编导按所选证据调整大纲
             </button>
             {s.beforeRefine && (
@@ -883,22 +1027,28 @@ function Outline({ s, act }: Props) {
       )}
       <p>
         {final
-          ? "确认后分两次调用，编导先写稿，保存后由独立审稿检查。"
+          ? "确认后将调用编导 " +
+            (groups.length - (changed ? 0 : (w?.done ?? 0))) +
+            " 次，每批写完自动保存。完整稿件再交给独立审稿 1 次。"
           : "仅把列出的问题发给资料核查并公开检索。请删去隐私信息。"}
       </p>
       <div className="bar">
-        <button onClick={() => act("back", { chapters })}>
+        <button onClick={() => submit("back")}>
           {final ? "返回调整问题" : "返回定位"}
         </button>
-        <button onClick={() => act("save", { chapters, ids })}>保存</button>
+        <button onClick={() => submit("save")}>保存</button>
         <div className="spacer" />
         <button
           className="primary"
           disabled={final && !ids.length}
-          onClick={() => act(final ? "write" : "check", { chapters, ids })}
+          onClick={() => submit(final ? "write" : "check")}
         >
           <Check />
-          {final ? "确认最终大纲，写稿并审稿" : "按这份结构查资料"}
+          {final
+            ? completed.length && !changed
+              ? "继续写稿并审稿"
+              : "确认最终大纲，写稿并审稿"
+            : "按这份结构查资料"}
         </button>
       </div>
     </>

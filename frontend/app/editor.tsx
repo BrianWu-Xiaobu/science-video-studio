@@ -15,6 +15,7 @@ import {
   toggle,
   download,
   manuscript,
+  reviewFlags,
 } from "./episode";
 import { Evidence } from "./evidence";
 
@@ -175,6 +176,7 @@ export default function Draft({ s, act }: Props) {
     );
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
+  const flags = reviewFlags(s);
   const pending = s.lines.filter((l) => l.pending).length;
   const selected = s.findings.find((f) => f.id === ref);
   return (
@@ -194,6 +196,17 @@ export default function Draft({ s, act }: Props) {
         ))}
       </div>
       <fieldset disabled={!!s.job}>
+        {flags.size > 0 && (
+          <p className="bad">
+            审稿发现 {flags.size} 处事实疑点。
+            {[...flags].map((i) => (
+              <a key={i} href={"#line" + i}>
+                第 {i} 句　
+              </a>
+            ))}
+            可勾选后联网复核。
+          </p>
+        )}
         {pending > 0 && (
           <p className="bad">
             {pending} 句已变动或存疑，旧引用已移除。请勾选后复核。
@@ -293,11 +306,13 @@ export default function Draft({ s, act }: Props) {
                               key={r}
                               onClick={() => see(ref === r ? 0 : r)}
                             >
-                              源 {r}
+                              {l.kind === "推论" ? "推论依据" : "源"} {r}
                             </button>
                           ))}
-                          <small className={l.pending ? "bad" : ""}>
-                            {l.pending ? "待复核" : l.kind}
+                          <small
+                            className={l.pending || flags.has(i) ? "bad" : ""}
+                          >
+                            {l.pending || flags.has(i) ? "待复核" : l.kind}
                           </small>
                         </>
                       )}
@@ -399,7 +414,9 @@ export default function Draft({ s, act }: Props) {
               ) : (
                 <p>
                   {s.job
-                    ? "稿件已保存，正在独立审稿。"
+                    ? s.job === "review"
+                      ? "稿件已保存，正在独立审稿。"
+                      : "稿件已保存。"
                     : "可勾选左侧句子，只审选段或审全文。"}
                 </p>
               )}
