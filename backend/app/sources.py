@@ -118,5 +118,16 @@ def verify(findings):
                 safe_claim="",
                 boundary="没有在可读原文中匹配到引文，禁止作为事实写入。",
             )
-        f["adopt"] = bool(f["status"] == "支持" and f["safe_claim"])
+        # A matched quote can support the inputs to a calculation without
+        # stating its result. Don't preselect identified derivations.
+        f["derived"] = bool(
+            f["safe_claim"]
+            and re.search(
+                r"推算|推得|推导|计算得|求解得到|由.{1,18}可得|根据.{1,18}计算",
+                f["boundary"],
+            )
+        )
+        f["adopt"] = bool(
+            f["status"] == "支持" and f["safe_claim"] and not f["derived"]
+        )
     return findings

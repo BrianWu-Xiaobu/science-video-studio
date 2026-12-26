@@ -41,6 +41,33 @@ async function api(path: string, body?: object) {
   if (!res.ok) throw Error(data.error?.message || "服务暂时不可用");
   return data;
 }
+function Progress({ s }: { s: Episode }) {
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(
+      () =>
+        setElapsed(Math.max(0, Math.floor((Date.now() - s.updated) / 1000))),
+      1000,
+    );
+    return () => clearInterval(timer);
+  }, [s.updated]);
+  const checking = s.job === "check" || s.job === "recheck";
+  return (
+    <div className="running" role="status">
+      <LoaderCircle />
+      <div>
+        <b>{jobs[s.job]}</b> · {elapsed} 秒<br />
+        <small>
+          {checking
+            ? "正在核查 " +
+              s.queries?.length +
+              " 个问题。核查完成后，你可以先看原文，再决定是否写稿。"
+            : "可以离开本页，完成后自动保存。"}
+        </small>
+      </div>
+    </div>
+  );
+}
 export default function Home() {
   const [list, setList] = useState<Recent[]>([]),
     [s, set] = useState<Episode | null>(null),
@@ -216,19 +243,18 @@ export default function Home() {
               ))}
             </div>
           )}
-          {(error || s?.error) && (
+          {error && (
             <div role="alert">
-              {error || s?.error}{" "}
-              <button onClick={() => open(s?.id, false)}>重新读取</button>
+              {error}{" "}
+              <button onClick={() => open(s?.id, false)}>读取最新版本</button>
             </div>
           )}
-          {s?.job && (
-            <div className="running">
-              <LoaderCircle />
-              {jobs[s.job]}
-              <small>可离开本页，完成后自动保存</small>
-            </div>
-          )}
+          {!error &&
+            s?.error &&
+            !(s.stage === "outline" && s.runs.at(-1)?.task === "check") && (
+              <div role="alert">{s.error}</div>
+            )}
+          {s?.job && <Progress key={"progress-" + key} s={s} />}
           <fieldset
             disabled={waiting || (!!s?.job && s.stage !== "draft")}
             key={key}
@@ -265,7 +291,8 @@ export default function Home() {
               <summary>调用记录 · {s.runs.length} 次</summary>
               {s.runs.map((r, i) => (
                 <p key={i}>
-                  {jobs[r.task]} · {r.ok ? "完成" : "未完成"} ·{" "}
+                  {jobs[r.task]} ·{" "}
+                  {r.recovered ? "从实测记录恢复" : r.ok ? "完成" : "未完成"} ·{" "}
                   {r.duration || 0}s · 输入 {r.input_tokens ?? "—"} / 缓存{" "}
                   {r.cached_input_tokens ?? "—"} / 输出 {r.output_tokens ?? "—"}{" "}
                   tokens {r.searches ? "· 联网 " + r.searches + " 次" : ""}
@@ -653,6 +680,11 @@ function Outline({ s, act }: Props) {
   function edit(i: number, data: Partial<Chapter>) {
     set(chapters.map((c, n) => (i === n ? { ...c, ...data } : c)));
   }
+  const last = s.runs.at(-1);
+  const failed = !final && s.error && last?.task === "check" && !last.ok;
+  const count = chapters
+    .flatMap((c) => c.questions)
+    .filter((q) => q.trim()).length;
   function move(i: number, k: number) {
     const a = [...chapters];
     a.splice(k, 0, ...a.splice(i, 1));
@@ -660,6 +692,29 @@ function Outline({ s, act }: Props) {
   }
   return (
     <>
+      {failed && (
+        <div role="alert" className="failure">
+          <div>
+            <strong>资料核查未完成</strong>
+            <p>你的选题和大纲已保存，还没有写稿。</p>
+            <p>
+              {s.error.includes("未授权")
+                ? "工作台未能确认这次检索的工具记录，未采用返回的资料。无需修改账号权限。"
+                : s.error}
+            </p>
+            <small>
+              只重试资料核查会再次使用账号额度。重试前可在下方调整公开问题。
+            </small>
+          </div>
+          <button
+            className="primary"
+            disabled={count === 0 || count > 12}
+            onClick={() => act("check", { chapters, ids })}
+          >
+            仅重试核查（{count} 问）
+          </button>
+        </div>
+      )}
       <h1>{final ? "核对资料，定下最终大纲" : "这期分几段讲？"}</h1>
       <p>
         {s.brief.title} · {s.brief.audience} · {s.brief.platform}
@@ -668,7 +723,7 @@ function Outline({ s, act }: Props) {
         <>
           <p>
             已选 {ids.length} / {s.findings.length}{" "}
-            项。请对照原文调整下方大纲，未选结论不会作为写稿证据。
+            项。引文已匹配不代表结论一定成立。请核对条件，勾选可用于写稿的说法。
           </p>
           {s.findings.map((f) => (
             <section className="paper" key={f.id}>

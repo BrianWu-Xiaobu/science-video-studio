@@ -231,3 +231,29 @@ def test_reference_is_separate(studio):
     assert not s["text"] and s["brief"]["angle"] == "递进式设问"
     act("plan", brief={**BRIEF, "angle": s["brief"]["angle"]}, mode="create")
     assert calls[-1][1]["original"] == ""
+
+
+def test_retry_only_rechecks_and_waits_for_author(studio):
+    act, get, _, calls, answers = studio
+    real = answers["check"]
+    answers["check"] = ModelFailure("未授权的工具记录")
+    failed = evidence(act)
+    assert (
+        failed["stage"] == "outline" and failed["chapters"] == [CH] and failed["error"]
+    )
+    assert get()["rev"] == failed["rev"]
+    answers["check"] = real
+    successful = act("check", **PLAN)
+    assert successful["stage"] == "evidence" and not successful["error"]
+    assert [task for task, _ in calls] == ["plan", "check", "check"]
+    assert not successful["lines"]
+    act("check", 409, rev=failed["rev"], **PLAN)
+
+
+def test_matching_a_formula_does_not_auto_adopt_derived_result(studio):
+    act, _, _, _, answers = studio
+    answers["check"] = dict(
+        findings=[dict(FINDING, boundary="推算，原文只提供输入值。")]
+    )
+    f = evidence(act)["findings"][0]
+    assert f["derived"] and not f["adopt"] and f["sources"][0]["verified"]

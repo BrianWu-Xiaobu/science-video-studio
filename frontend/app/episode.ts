@@ -26,6 +26,7 @@ export type Finding = {
   boundary: string;
   safe_claim: string;
   adopt: boolean;
+  derived?: boolean;
   checked: string;
   sources: {
     verified: boolean;
@@ -65,6 +66,7 @@ export type Episode = Recent & {
   };
   breakdown?: { technique: string; steps: string[]; reusable: string };
   chapters: Chapter[];
+  queries?: { question: string }[];
   approved?: Chapter[];
   beforeRefine?: Chapter[];
   findings: Finding[];
@@ -77,6 +79,7 @@ export type Episode = Recent & {
     cached_input_tokens: number;
     ok: boolean;
     searches?: number;
+    recovered?: boolean;
   }[];
   history: { label: string; time: string; lines: Sentence[] }[];
   review?: {

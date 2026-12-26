@@ -370,24 +370,7 @@ def execute(s, task, metrics):
         set_plan(s, r)
         s.update(stage="outline", findings=[])
     if task in ("check", "recheck"):
-        fs = r["findings"]
-        require(
-            sorted(f["question_id"] for f in fs)
-            == list(range(1, len(s["queries"]) + 1)),
-            "核查结果缺项，已保留问题。",
-        )
-        fs.sort(key=lambda f: f["question_id"])
-        if task == "check":
-            s.pop("beforeRefine", None)
-            s.update(findings=[], stage="evidence")
-        for f, q in zip(verify(fs), s["queries"]):
-            f.update(q, id=len(s["findings"]) + 1)
-            if task == "recheck":
-                f["adopt"] = False
-                line = s["lines"][q["line"] - 1]
-                if f["status"] != "支持":
-                    line.update(pending=True, refs=[])
-            s["findings"].append(f)
+        apply_findings(s, task, r["findings"])
     if task == "refine":
         require(
             len(r["chapters"]) == len(s["chapters"]), "返回章节缺失，已保留原大纲。"
@@ -436,3 +419,23 @@ def execute(s, task, metrics):
         s["preview"] = r["changes"]
     if task == "package":
         s["pack"] = r
+
+
+def apply_findings(s, task, fs):
+    require(task in ("check", "recheck"))
+    require(
+        sorted(f["question_id"] for f in fs) == list(range(1, len(s["queries"]) + 1)),
+        "核查结果缺项，已保留问题。",
+    )
+    fs.sort(key=lambda f: f["question_id"])
+    if task == "check":
+        s.pop("beforeRefine", None)
+        s.update(findings=[], stage="evidence")
+    for f, q in zip(verify(fs), s["queries"]):
+        f.update(q, id=len(s["findings"]) + 1)
+        if task == "recheck":
+            f["adopt"] = False
+            line = s["lines"][q["line"] - 1]
+            if f["status"] != "支持":
+                line.update(pending=True, refs=[])
+        s["findings"].append(f)

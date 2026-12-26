@@ -190,10 +190,14 @@ def invoke(result_type, body, search, metrics=None):
             str(schema),
             "-c",
             "project_doc_max_bytes=0",
+            "-c",
+            'approval_policy="never"',
             "--effort",
             "low",
         ]
         for feature in (
+            "computer_use",
+            "tool_suggest",
             "shell_tool",
             "unified_exec",
             "apps",
@@ -222,63 +226,122 @@ def invoke(result_type, body, search, metrics=None):
             ) from None
         finally:
             m["duration"] = round(monotonic() - started, 2)
-        message = ""
-        searches = 0
-        unknown = False
-        after_search = False
-        for line in proc.stdout.splitlines():
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            if event.get("model"):
-                m["model"] = event["model"]
-            item = event.get("item", {})
-            if event.get("type") == "item.completed":
-                # In CLI 0.180, a hosted web_search is followed by a generic
-                # tool_call("exec") marker. Only pair adjacent completed items.
-                paired = (
-                    after_search
-                    and item.get("type") == "tool_call"
-                    and item.get("tool") == "exec"
-                )
-                after_search = search and item.get("type") == "web_search"
-                if paired:
-                    continue
-                if item.get("type") == "agent_message":
-                    message = item.get("text", "")
-                elif search and item.get("type") == "web_search":
-                    searches += 1
-                elif (
-                    search
-                    and item.get("type") in {"tool_call", "function_call_output"}
-                    and (item.get("tool") or item.get("name"))
-                    in {
-                        "web_search",
-                        "web.search",
-                        "web.run",
-                        "web",
-                        "web_search_call",
-                        "web.open",
-                        "web.find",
-                        "web_search_preview",
-                    }
+        return parse_events(proc, search, m)
+
+
+WEB_NAMES = {
+    "web_search",
+    "web.search",
+    "web.run",
+    "web",
+    "web_search_call",
+    "web.open",
+    "web.find",
+    "web_search_preview",
+}
+
+
+def parse_events(proc, search, m):
+    """Validate CLI JSONL. Tool permissions are set before launch, not by this audit."""
+    message = ""
+    searches = 0
+    wrappers = {}
+    seen = set()
+    paired = 0
+    hosted = False
+    hosted_calls = set()
+    blocked = set()
+    after_search = False
+    for line in proc.stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get("model"):
+            m["model"] = event["model"]
+        if event.get("usage"):
+            m.update(event["usage"])
+        phase = event.get("type")
+        if phase not in ("item.completed", "item.started"):
+            continue
+        item = event.get("item", {})
+        kind = item.get("type")
+        tool = item.get("tool") or item.get("name")
+        ident = item.get("id")
+        start = phase == "item.started"
+        adjacent = after_search
+        if not start:
+            after_search = search and kind == "web_search"
+        if kind == "agent_message":
+            if not start and item.get("phase") in (None, "final_answer"):
+                message = item.get("text", "")
+        elif kind in ("reasoning", "todo_list", "error"):
+            continue
+        elif search and kind == "web_search":
+            call_id = item.get("call_id")
+            if start:
+                if (
+                    wrappers
+                    and ident
+                    and isinstance(call_id, str)
+                    and call_id.startswith("exec-")
                 ):
-                    # Metadata may accompany the actual search event. Only the
-                    # dedicated web_search event proves a search was performed.
-                    continue
-                elif item.get("type") not in ("reasoning", "todo_list", "error"):
-                    unknown = True
-            if event.get("usage"):
-                m.update(event["usage"])
-        if unknown:
-            raise ModelFailure("出现未授权的工具事件，已停止并保留原文。")
-        if proc.returncode or not message:
-            raise ModelFailure(reason(proc.stdout + proc.stderr))
-        if search:
-            m["searches"] = searches
-            if not searches:
-                raise ModelFailure(
-                    "这次未取得网页检索记录。已停止，不会用未检索的内容写稿。"
+                    hosted_calls.add((ident, call_id))
+            else:
+                searches += 1
+                if wrappers and (ident, call_id) in hosted_calls:
+                    hosted = True
+                    hosted_calls.discard((ident, call_id))
+        elif (
+            search
+            and kind in ("tool_call", "function_call_output")
+            and tool in WEB_NAMES
+        ):
+            # Metadata cannot substitute for an actual completed search.
+            continue
+        elif search and kind == "tool_call" and item.get("tool") == "exec":
+            # CLI 0.180 emits payload-free host lifecycle markers even between
+            # batches of web calls. Pair IDs, never infer a command from "exec".
+            if set(item) == {"id", "type", "tool"} and isinstance(ident, str) and ident:
+                if start and ident not in seen:
+                    wrappers[ident] = item
+                    seen.add(ident)
+                elif not start and wrappers.pop(ident, None) == item:
+                    paired += 1
+                else:
+                    blocked.add("wrapper_mismatch")
+            elif (
+                not start and adjacent and item == {"type": "tool_call", "tool": "exec"}
+            ):
+                # Legacy completed-only stream without item IDs.
+                continue
+            else:
+                blocked.add("unexpected_exec")
+        else:
+            blocked.add(
+                kind
+                if kind
+                in (
+                    "file_change",
+                    "command_execution",
+                    "mcp_tool_call",
+                    "tool_call",
+                    "function_call_output",
+                    "web_search",
                 )
-        return message
+                else "unknown_item"
+            )
+    if search:
+        m.update(searches=searches, wrapper_pairs=paired)
+    if wrappers or (paired and not hosted):
+        blocked.add("unconfirmed_wrapper")
+    if blocked:
+        m["blocked_events"] = sorted(blocked)
+        raise ModelFailure(
+            "检测到未授权或无法确认的工具记录，未采用结果。原内容已保存。"
+        )
+    if proc.returncode or not message:
+        raise ModelFailure(reason(proc.stdout + proc.stderr))
+    if search and not searches:
+        raise ModelFailure("这次未取得网页检索记录。已停止，不会用未检索的内容写稿。")
+    return message

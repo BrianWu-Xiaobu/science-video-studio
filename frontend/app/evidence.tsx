@@ -6,6 +6,7 @@ export function Evidence({ f }: { f: Finding }) {
       <div className="bar">
         <b>源 {f.id}</b>
         <span className={f.status === "支持" ? "good" : "bad"}>{f.status}</span>
+        {f.derived && <b>含推算，请核对条件</b>}
         <small>
           {f.line ? "第 " + f.line + " 句" : "第 " + f.chapter + " 章"} · 核查于{" "}
           {f.checked}
