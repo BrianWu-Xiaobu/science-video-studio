@@ -17,6 +17,7 @@ import {
   manuscript,
   reviewFlags,
 } from "./episode";
+import { useTabValue } from "./tabDraft";
 import { Evidence } from "./evidence";
 
 function Cover({ s }: { s: Episode }) {
@@ -157,12 +158,24 @@ function Cover({ s }: { s: Episode }) {
   );
 }
 
-export default function Draft({ s, act }: Props) {
+export default function Draft({ s, act: submit }: Props) {
+  const draftKey = s.id + "-" + s.rev;
+  const act: Props["act"] = (action, payload) => {
+    if (
+      edit &&
+      action !== "edit" &&
+      !window.confirm(
+        "正在编辑第 " + edit + " 句，继续会放弃本次编辑。继续吗？",
+      )
+    )
+      return;
+    return submit(action, payload);
+  };
   const [ids, pick] = useState<number[]>([]),
     [notes, mark] = useState<number[]>([]),
-    [edit, start] = useState(0),
-    [text, set] = useState(""),
-    [ref, see] = useState(0),
+    [edit, start] = useTabValue(draftKey + "/line", 0),
+    [text, set] = useTabValue(draftKey + "/edit", ""),
+    [ref, see] = useState({ id: 0, line: 0 }),
     [visual, show] = useState(false),
     [cover, pack] = useState(false);
   const length = s.lines.reduce((n, l) => n + l.text.trim().length, 0);
@@ -178,7 +191,7 @@ export default function Draft({ s, act }: Props) {
   }
   const flags = reviewFlags(s);
   const pending = s.lines.filter((l) => l.pending).length;
-  const selected = s.findings.find((f) => f.id === ref);
+  const selected = s.findings.find((f) => f.id === ref.id);
   return (
     <>
       <h1>{getTitle(s)}</h1>
@@ -304,7 +317,13 @@ export default function Draft({ s, act }: Props) {
                             <button
                               className="tag"
                               key={r}
-                              onClick={() => see(ref === r ? 0 : r)}
+                              onClick={() =>
+                                see(
+                                  ref.id === r && ref.line === i
+                                    ? { id: 0, line: 0 }
+                                    : { id: r, line: i },
+                                )
+                              }
                             >
                               {l.kind === "推论" ? "推论依据" : "源"} {r}
                             </button>
@@ -322,6 +341,7 @@ export default function Draft({ s, act }: Props) {
                       <div className="minibar">
                         <button
                           aria-label={"编辑第" + i + "句"}
+                          disabled={!!edit || !!s.job}
                           onClick={() => {
                             start(i);
                             set(l.text);
@@ -346,9 +366,9 @@ export default function Draft({ s, act }: Props) {
                           {locked ? "已锁定" : "锁定"}
                         </button>
                       </div>
-                      {selected && l.refs.includes(ref) && (
-                        <Evidence f={selected} />
-                      )}
+                      {selected &&
+                        ref.line === i &&
+                        l.refs.includes(ref.id) && <Evidence f={selected} />}
                     </div>
                   </div>
                 </div>
@@ -391,6 +411,9 @@ export default function Draft({ s, act }: Props) {
                         <button onClick={() => act("ignore", { ids: [i] })}>
                           忽略
                         </button>{" "}
+                        {c.checkedBy && (
+                          <small>已复核 · 源 {c.checkedBy}</small>
+                        )}
                         {c.recheck && (
                           <button
                             onClick={() => act("recheck", { ids: [c.line] })}
@@ -427,7 +450,10 @@ export default function Draft({ s, act }: Props) {
               .map((f) => (
                 <section className="paper" key={f.id}>
                   <Evidence f={f} />
-                  {!f.adopt &&
+                  {f.stale && <small>原句或核查结果已更新，仅供历史对照</small>}
+                  {f.adopt && <small>已关联至第 {f.line} 句</small>}
+                  {!f.stale &&
+                    !f.adopt &&
                     f.status === "支持" &&
                     f.question === s.lines[f.line! - 1].text && (
                       <button onClick={() => act("cite", { id: f.id })}>

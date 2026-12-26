@@ -7,7 +7,9 @@ export async function subtitles(file: File) {
     lines: string[] = [];
   const decode = new TextDecoder();
   mp4.onReady = (info) => {
-    const track = info.tracks.find((t) => t.codec === "tx3g");
+    const track = info.tracks.find(
+      (t) => t.codec === "tx3g" || t.codec === "text",
+    );
     if (!track) return;
     mp4.setExtractionOptions(track.id, undefined, { nbSamples: 100 });
     mp4.start();
@@ -16,7 +18,15 @@ export async function subtitles(file: File) {
     for (const { cts, timescale, duration, data } of samples) {
       if (!data || data.length < 3) continue;
       const n = data[0] * 256 + data[1];
-      const t = decode.decode(data.subarray(2, 2 + n)).trim();
+      if (!n || n > data.length - 2) continue;
+      const bytes = data.subarray(2, 2 + n);
+      const decoder =
+        bytes[0] === 254 && bytes[1] === 255
+          ? new TextDecoder("utf-16be")
+          : bytes[0] === 255 && bytes[1] === 254
+            ? new TextDecoder("utf-16le")
+            : decode;
+      const t = decoder.decode(bytes).trim();
       if (t)
         lines.push(
           "[" +

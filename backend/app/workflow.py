@@ -24,6 +24,15 @@ def require(ok, msg="当前步骤不允许此操作，请刷新后继续。"):
         raise ValueError(msg)
 
 
+def supplied_title(text):
+    # A clearly named episode takes precedence over generated alternatives.
+    match = re.search(
+        r"(?:^|(?:标题|片名|题目|题为|选题|视频|一期|大纲|主题|科普)(?:就叫|叫|定为|是|为)?[：:]?)\s*《([^《》\r\n]{1,300})》",
+        text,
+    )
+    return match.group(1).strip() if match else ""
+
+
 def initial(text):
     require(
         isinstance(text, str) and text.strip() and len(text) <= 30000,
@@ -101,10 +110,33 @@ def selection(s, p):
     return sorted(set(ids))
 
 
+def remaining_comments(s, changed):
+    """Keep annotations tied to unchanged quotes, including previously ignored ones."""
+    if not s["review"]:
+        return [], []
+    kept, ignored = [], []
+    for index, comment in enumerate(s["review"]["comments"]):
+        if comment["line"] in changed:
+            continue
+        if index in s["ignored"]:
+            ignored.append(len(kept))
+        kept.append(comment)
+    return kept, ignored
+
+
+def invalidate_rechecks(s, i):
+    for f in s["findings"]:
+        if f.get("line") == i:
+            f.update(stale=True, adopt=False)
+
+
 def change(s, edits, label):
     require(edits, "没有可应用的改动。")
+    changed = set()
     for e in edits:
         i = e["line"]
+        require(i not in changed and 1 <= i <= len(s["lines"]))
+        changed.add(i)
         line = s["lines"][i - 1]
         t = e["text"]
         require(
@@ -112,9 +144,25 @@ def change(s, edits, label):
             "请填写新的句子。",
         )
         require(s["locks"].get(str(i), "") in t, "请先解锁要修改的文字。")
+        invalidate_rechecks(s, i)
         line.update(text=t, refs=[], pending=True)
     snapshot(s, label)
-    s.update(review=None, preview=[], ignored=[], pack=None)
+    comments, ignored = remaining_comments(s, changed)
+    review = (
+        dict(
+            summary="保留了未改动句子的批注。修改过的句子尚未重新审阅。",
+            comments=comments,
+        )
+        if comments
+        else None
+    )
+    s.update(
+        review=review,
+        reviewScope=sorted({c["line"] for c in comments}),
+        preview=[],
+        ignored=ignored,
+        pack=None,
+    )
 
 
 def batches(chapters, speed):
@@ -147,6 +195,8 @@ def command(s, action, p):
     if action == "manual" and stage == "input":
         s["text"] = initial(p["text"])["text"]
         require(p["mode"] in ("create", "review", "reference", "outline"))
+        if p["mode"] in ("create", "outline"):
+            s["brief"]["title"] = supplied_title(s["text"])
         s.update(mode=p["mode"], stage="choose")
         return
     if action == "intent" and stage in ("input", "choose"):
@@ -158,6 +208,11 @@ def command(s, action, p):
     ):
         s["mode"] = p["mode"]
         require(s["mode"] in ("create", "outline", "reference", "improve", "review"))
+        if s["mode"] != "create":
+            require(
+                s["text"].strip(),
+                "只借用讲法后，请填写新选题。要处理其他原稿，请新建创作。",
+            )
         s["brief"] = Brief.model_validate(p["brief"]).model_dump()
         s["stage"] = "choose"
         if action == "choose":
@@ -177,11 +232,24 @@ def command(s, action, p):
             return action
         require(s["mode"] in ("review", "improve"))
         s["stage"] = "draft"
+        chunks = re.findall(
+            r"[^。！？\r\n]+[。！？]*[”’」』]*|[。！？]+|[\r\n]+", s["text"]
+        )
+        parts = []
+        leading = ""
+        for part in chunks:
+            if part.strip():
+                parts.append(leading + part)
+                leading = ""
+            elif parts:
+                parts[-1] += part
+            else:
+                leading += part
+        require(parts and "".join(parts) == s["text"], "无法拆分原稿。")
         s["lines"] = [
-            dict(chapter=1, text=t, kind="原稿", refs=[], visual="")
-            for t in re.split(r"(?<=\n)|(?<=[。！？])(?=[^”’\n])", s["text"])
-            if t
+            dict(chapter=1, text=t, kind="原稿", refs=[], visual="") for t in parts
         ]
+        s.update(chapters=[], findings=[])
         require(len(s["lines"]) <= 800, "原稿过长，请分段审稿。")
         snapshot(s, "导入原稿")
         if action == "critique":
@@ -192,6 +260,7 @@ def command(s, action, p):
         s.update(
             stage="choose",
             mode="create",
+            referenceOriginal=s["text"],
             text="",
             intent=None,
             brief={**s["brief"], "angle": s["breakdown"]["reusable"][:800]},
@@ -204,6 +273,9 @@ def command(s, action, p):
         s.pop("final", None)
         if "chapters" in p:
             set_plan(s, p)
+        if stage == "evidence" and "ids" in p:
+            for f in s["findings"]:
+                f["adopt"] = bool(f["id"] in p["ids"] and valid(f))
         s["stage"] = "outline" if stage == "evidence" else "choose"
         return
     if action in ("save", "check", "write", "refine") and stage in (
@@ -218,6 +290,22 @@ def command(s, action, p):
             qs = questions(s)
             require(1 <= len(qs) <= 12, "请列出 1 到 12 个公开核查问题。")
             s.update(queries=qs, approved=deepcopy(s["chapters"]))
+            s.pop("reuse", None)
+            if p.get("reuse") is True and s["findings"]:
+                # Only reuse confirmed matches from this episode for an exact
+                # standalone question. Never reuse unverified or changed claims.
+                old = {
+                    (f["chapter"], f["question"]): f
+                    for f in s["findings"]
+                    if f["status"] != "未能核实"
+                    and any(a["verified"] for a in f["sources"])
+                }
+                s["reuse"] = [
+                    deepcopy(old.get((q["chapter"], q["question"]))) for q in qs
+                ]
+                if all(s["reuse"]):
+                    apply_findings(s, "check", [])
+                    return
             return action
         require(action in ("save", "write", "refine"))
         require(questions(s) == s["queries"], "核查问题有变化，请返回大纲重新核查。")
@@ -299,13 +387,22 @@ def command(s, action, p):
         i = f["line"]
         line = s["lines"][i - 1]
         require(
-            f["question"] == line["text"] and valid(f) and f["status"] == "支持",
+            not f.get("stale")
+            and not f["adopt"]
+            and f["question"] == line["text"]
+            and valid(f)
+            and f["status"] == "支持",
             "只有支持当前原句的复核资料能够关联。",
         )
         f["adopt"] = True
         line.update(
             refs=list(set(line["refs"] + [f["id"]])), pending=False, kind="事实"
         )
+        if s["review"]:
+            for note in s["review"]["comments"]:
+                if note["line"] == i and note["recheck"]:
+                    note.update(recheck=False, checkedBy=f["id"])
+        s["preview"] = []
         snapshot(s, "确认复核资料")
         return
     if action == "package":
@@ -322,10 +419,11 @@ def material(s, task):
     if task in ("reference", "intent"):
         return {"text": s["text"]}
     if task == "plan":
-        return {**b, "original": s["text"] if s["mode"] == "outline" else ""}
+        return {**b, "original": s["text"], "mode": s["mode"]}
     if task in ("check", "recheck"):
         return [
-            dict(id=i + 1, question=q["question"]) for i, q in enumerate(s["queries"])
+            dict(id=i + 1, question=q["question"])
+            for i, q in enumerate(pending_queries(s, task))
         ]
     if task == "refine":
         return {
@@ -402,6 +500,12 @@ def execute(s, task, metrics):
             if r[key]:
                 b[key] = r[key]
         b["seconds"] = min(1200, max(10, b["seconds"]))
+        if r["mode"] in ("create", "outline"):
+            title = supplied_title(s["text"])
+            if title:
+                if r["options"]:
+                    r["options"][0]["title"] = title
+                b["title"] = title
         if r["options"]:
             b.update({k: r["options"][0][k] for k in ("title", "angle")})
         s.update(stage="choose", intent=r, mode=r["mode"])
@@ -454,7 +558,14 @@ def execute(s, task, metrics):
                 and n["quote"] in s["lines"][i - 1]["text"],
                 "审稿批注无法定位到原文，未覆盖稿件。",
             )
-        s.update(review=r, ignored=[], preview=[], reviewScope=s["scope"])
+        ignored = []
+        if s["scope"]:
+            kept, prior_ignored = remaining_comments(s, set(s["scope"]))
+            if kept:
+                ignored = [k + len(r["comments"]) for k in prior_ignored]
+                r["comments"].extend(kept)
+                r["summary"] += " 其他句子的旧批注仍保留。"
+        s.update(review=r, ignored=ignored, preview=[], reviewScope=s["scope"])
     if task == "patch":
         require(
             sorted(e["line"] for e in r["changes"])
@@ -467,21 +578,45 @@ def execute(s, task, metrics):
         s["pack"] = r
 
 
+def pending_queries(s, task):
+    if task == "check" and s.get("reuse"):
+        return [
+            q
+            for q, retained in zip(s["queries"], s["reuse"], strict=True)
+            if not retained
+        ]
+    return s["queries"]
+
+
 def apply_findings(s, task, fs):
     require(task in ("check", "recheck"))
     require(
-        sorted(f["question_id"] for f in fs) == list(range(1, len(s["queries"]) + 1)),
+        sorted(f["question_id"] for f in fs)
+        == list(range(1, len(pending_queries(s, task)) + 1)),
         "核查结果缺项，已保留问题。",
     )
     fs.sort(key=lambda f: f["question_id"])
     if task == "check":
         s.pop("beforeRefine", None)
         s.update(findings=[], stage="evidence")
-    for f, q in zip(verify(fs), s["queries"]):
-        f.update(q, id=len(s["findings"]) + 1)
+    results = iter(verify(fs) if fs else [])
+    retained = s.pop("reuse", None) if task == "check" else None
+    for i, q in enumerate(s["queries"]):
+        f = (retained and retained[i]) or next(results)
+        f.update(q, id=len(s["findings"]) + 1, question_id=i + 1)
         if task == "recheck":
             f["adopt"] = False
             line = s["lines"][q["line"] - 1]
             if f["status"] != "支持":
+                invalidate_rechecks(s, q["line"])
+                if s["review"]:
+                    for note in s["review"]["comments"]:
+                        if note["line"] == q["line"] and note.pop("checkedBy", None):
+                            note.update(recheck=True)
                 line.update(pending=True, refs=[])
+            else:
+                for prior in s["findings"]:
+                    if prior.get("line") == q["line"] and not prior["adopt"]:
+                        prior["stale"] = True
+            s["preview"] = []
         s["findings"].append(f)

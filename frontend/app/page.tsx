@@ -29,6 +29,7 @@ import {
 } from "./episode";
 import { Evidence } from "./evidence";
 import Draft from "./editor";
+import { clearDraft, useTabValue } from "./tabDraft";
 import { subtitles } from "./subtitles";
 
 const root = "/api/v1/episodes";
@@ -39,7 +40,8 @@ async function api(path: string, body?: object) {
     body: body ? JSON.stringify(body) : undefined,
     cache: "no-store",
   });
-  const data = await res.json();
+  const data = await res.json().catch(() => null);
+  if (!data) throw Error("工作台连接中断，请检查本机服务后重试。");
   if (!res.ok) throw Error(data.error?.message || "服务暂时不可用");
   return data;
 }
@@ -81,6 +83,7 @@ export default function Home() {
     [waiting, wait] = useState(false),
     [error, fail] = useState(""),
     [menu, show] = useState(false);
+  const [epoch, resetHome] = useState(0);
   const seq = useRef(0),
     locked = useRef(false);
   function recent() {
@@ -89,6 +92,10 @@ export default function Home() {
       .catch(() => fail("连接失败，请检查本机服务。"));
   }
   function open(id = "", push = true) {
+    if (!id && push) {
+      clearDraft("home");
+      resetHome((x) => x + 1);
+    }
     const n = ++seq.current;
     show(false);
     fail("");
@@ -97,9 +104,14 @@ export default function Home() {
     if (id)
       api("/" + id)
         .then((d) => {
-          if (seq.current === n) set(d);
+          if (seq.current === n) {
+            set(d);
+            window.scrollTo(0, 0);
+          }
         })
-        .catch((e) => fail(e.message));
+        .catch((e) => {
+          if (seq.current === n) fail(e.message);
+        });
   }
   useEffect(() => {
     function read() {
@@ -120,13 +132,16 @@ export default function Home() {
       () =>
         api("/" + s.id)
           .then((d) => {
+            if (alive) fail("");
             if (alive && d.rev > s.rev) {
               fail("");
               set(d);
               recent();
             }
           })
-          .catch(() => fail("连接中断，正在重连…")),
+          .catch(() => {
+            if (alive) fail("连接中断，正在重连…");
+          }),
       1800,
     );
     return () => {
@@ -160,6 +175,7 @@ export default function Home() {
           consent: true,
           web: ["check", "recheck"].includes(action),
         });
+      clearDraft(key);
       if (n === seq.current) {
         set(d);
         if (!["lock", "ignore", "edit", "cite"].includes(action))
@@ -167,6 +183,7 @@ export default function Home() {
       }
       recent();
     } catch (e) {
+      if (n !== seq.current) return;
       fail((e as Error).message);
       window.scrollTo(0, 0);
     } finally {
@@ -175,7 +192,14 @@ export default function Home() {
     }
   }
   const key = s ? s.id + "-" + s.rev : "home";
-  const recovered = s && list.find((x) => x.recoveredFrom === s.id);
+  const recovered =
+    s &&
+    list.find(
+      (x) =>
+        x.recoveredFrom === s.id &&
+        x.stage === "draft" &&
+        x.updated >= s.updated,
+    );
   const activeStage =
     s && (s.job === "write" || s.writing) ? "draft" : s?.stage;
   return (
@@ -236,7 +260,7 @@ export default function Home() {
               / <b>{getTitle(s)}</b>
             </>
           )}
-          <small>{waiting ? "保存中" : s ? "已存至本机" : "本地工作区"}</small>
+          <small>{waiting ? "保存中" : s ? "本机项目" : "本地工作区"}</small>
         </header>
         <article className={!s || s.stage === "input" ? "start" : ""}>
           {s && s.stage !== "input" && (
@@ -258,9 +282,9 @@ export default function Home() {
               <div>
                 <strong>已用这份大纲和资料另存长稿副本</strong>
                 <br />
-                原来的写稿记录仍保留在这里，查看副本不会调用模型。
+                原项目保留了超时记录。查看已有初稿不会调用模型。
               </div>
-              <button onClick={() => open(recovered.id)}>
+              <button className="primary" onClick={() => open(recovered.id)}>
                 查看已完成的初稿
               </button>
             </div>
@@ -274,7 +298,18 @@ export default function Home() {
           {error && (
             <div role="alert">
               {error}{" "}
-              <button onClick={() => open(s?.id, false)}>读取最新版本</button>
+              <button
+                onClick={() =>
+                  open(
+                    s?.id ||
+                      new URLSearchParams(location.search).get("id") ||
+                      "",
+                    false,
+                  )
+                }
+              >
+                读取最新版本
+              </button>
             </div>
           )}
           {!error &&
@@ -286,10 +321,10 @@ export default function Home() {
           {s?.job && <Progress key={"progress-" + key} s={s} />}
           <fieldset
             disabled={waiting || (!!s?.job && s.stage !== "draft")}
-            key={key}
+            key={s ? key : key + epoch}
           >
             {!s || s.stage === "input" ? (
-              <Input text={s?.text || ""} act={act} />
+              <Input draftKey={key} text={s?.text || ""} act={act} />
             ) : s.stage === "choose" ? (
               <Choose s={s} act={act} />
             ) : s.stage === "reference" ? (
@@ -312,7 +347,11 @@ export default function Home() {
             ) : s.stage === "draft" ? (
               <Draft s={s} act={act} />
             ) : (
-              <Outline s={s} act={act} />
+              <Outline
+                s={s}
+                act={act}
+                hasCopy={!!recovered && writeInterrupted(s)}
+              />
             )}
           </fieldset>
           {s && s.runs.length > 0 && (
@@ -335,8 +374,16 @@ export default function Home() {
     </div>
   );
 }
-function Input({ text, act }: { text: string; act: Props["act"] }) {
-  const [v, set] = useState(text),
+function Input({
+  draftKey,
+  text,
+  act,
+}: {
+  draftKey: string;
+  text: string;
+  act: Props["act"];
+}) {
+  const [v, set] = useTabValue(draftKey + "/text", text),
     [err, error] = useState("");
   return (
     <>
@@ -408,8 +455,10 @@ function Input({ text, act }: { text: string; act: Props["act"] }) {
                     const t = f.name.toLowerCase().endsWith(".docx")
                       ? (
                           await api("/import/docx", {
-                            content: await new Promise((resolve) => {
+                            content: await new Promise((resolve, reject) => {
                               const reader = new FileReader();
+                              reader.onerror = () =>
+                                reject(Error("无法读取文件，请重新选择。"));
                               reader.onload = () =>
                                 resolve(String(reader.result).split(",")[1]);
                               reader.readAsDataURL(f);
@@ -437,7 +486,7 @@ function Input({ text, act }: { text: string; act: Props["act"] }) {
           </button>
           <button
             className="primary"
-            disabled={!v.trim()}
+            disabled={!v.trim() || /^https:\/\/\S+$/.test(v.trim())}
             onClick={() => act("intent", { text: v })}
           >
             分析意图 <ArrowRight />
@@ -508,11 +557,23 @@ function Input({ text, act }: { text: string; act: Props["act"] }) {
   );
 }
 function Choose({ s, act }: Props) {
-  const [mode, select] = useState(s.mode),
-    [brief, set] = useState(s.brief),
-    [reply, answer] = useState("");
+  const [mode, select] = useTabValue(s.id + "-" + s.rev + "/mode", s.mode),
+    [brief, set] = useTabValue(s.id + "-" + s.rev + "/brief", s.brief),
+    [reply, answer] = useTabValue(s.id + "-" + s.rev + "/reply", "");
   const create = ["create", "outline"].includes(mode),
     payload = { brief, mode };
+  const missing = [
+    !brief.title.trim() && "本期标题",
+    !brief.platform.trim() && "发布平台",
+    !brief.audience.trim() && "目标观众",
+    !brief.goal.trim() && "观众目标",
+    (!Number.isInteger(brief.seconds) ||
+      brief.seconds < 10 ||
+      brief.seconds > 1200) &&
+      "时长（10–1200 秒）",
+    (!Number.isInteger(brief.speed) || brief.speed < 80 || brief.speed > 450) &&
+      "语速（80–450 字/分）",
+  ].filter(Boolean);
   const labels: Record<string, string> = {
     create: "新写一期",
     outline: "沿用大纲",
@@ -556,6 +617,7 @@ function Choose({ s, act }: Props) {
         {Object.entries(labels).map(([k, t]) => (
           <button
             key={k}
+            disabled={!s.text && k !== "create"}
             className={mode === k ? "active" : ""}
             onClick={() => select(k)}
           >
@@ -665,6 +727,9 @@ function Choose({ s, act }: Props) {
               </details>
             </section>
           )}
+          {create && missing.length > 0 && (
+            <p role="status">拟结构前请补全{missing.join("、")}。</p>
+          )}
           <div className="bar">
             <button onClick={() => act("choose", payload)}>保存选择</button>
             <div className="spacer" />
@@ -675,6 +740,7 @@ function Choose({ s, act }: Props) {
             )}
             <button
               className="primary"
+              disabled={create && missing.length > 0}
               onClick={() =>
                 act(
                   create
@@ -702,17 +768,23 @@ function Choose({ s, act }: Props) {
   );
 }
 
-function Outline({ s, act }: Props) {
+function Outline({ s, act, hasCopy }: Props & { hasCopy: boolean }) {
   const final = s.stage === "evidence";
-  const [chapters, set] = useState(s.chapters),
-    [ids, pick] = useState(s.findings.filter((f) => f.adopt).map((f) => f.id));
+  const [chapters, set] = useTabValue(
+      s.id + "-" + s.rev + "/chapters",
+      s.chapters,
+    ),
+    [ids, pick] = useTabValue(
+      s.id + "-" + s.rev + "/ids",
+      s.findings.filter((f) => f.adopt).map((f) => f.id),
+    );
   const total = chapters.reduce((a, b) => a + b.seconds, 0);
   function edit(i: number, data: Partial<Chapter>) {
     set(chapters.map((c, n) => (i === n ? { ...c, ...data } : c)));
   }
   const last = s.runs.at(-1);
   const failed = !final && s.error && last?.task === "check" && !last.ok;
-  const interrupted = writeInterrupted(s);
+  const interrupted = writeInterrupted(s) && !hasCopy;
   const changed =
     JSON.stringify(chapters) !== JSON.stringify(s.chapters) ||
     s.findings.some((f) => ids.includes(f.id) !== f.adopt);
@@ -724,6 +796,19 @@ function Outline({ s, act }: Props) {
       ? []
       : [i + 1],
   );
+  const reusable = chapters.flatMap((c, i) =>
+    c.questions.filter(
+      (q) =>
+        q.trim() &&
+        s.findings.some(
+          (f) =>
+            f.chapter === i + 1 &&
+            f.question === q.trim() &&
+            f.status !== "未能核实" &&
+            f.sources.some((a) => a.verified),
+        ),
+    ),
+  ).length;
   function submit(action: string) {
     const discard =
       !!completed.length &&
@@ -735,11 +820,25 @@ function Outline({ s, act }: Props) {
       )
     )
       return;
+    if (
+      action === "write" &&
+      hasCopy &&
+      !changed &&
+      !window.confirm(
+        "已有完成的初稿副本。重新写稿会再次使用账号额度，确认继续吗？",
+      )
+    )
+      return;
     if (action === "write" && w && !changed) {
       act("resume");
       return;
     }
-    act(action, { chapters, ids, discard_partial: discard });
+    act(action, {
+      chapters,
+      ids,
+      discard_partial: discard,
+      reuse: action === "check" && reusable > 0,
+    });
   }
   const count = chapters
     .flatMap((c) => c.questions)
@@ -844,9 +943,9 @@ function Outline({ s, act }: Props) {
           <button
             className="primary"
             disabled={count === 0 || count > 12}
-            onClick={() => act("check", { chapters, ids })}
+            onClick={() => submit("check")}
           >
-            仅重试核查（{count} 问）
+            仅重试核查（{count - reusable} 问）
           </button>
         </div>
       )}
@@ -866,6 +965,11 @@ function Outline({ s, act }: Props) {
             已选 {ids.length} / {s.findings.length}{" "}
             项。引文已匹配不代表结论一定成立。请核对条件，勾选可用于写稿的说法。
           </p>
+          {!ids.length && (
+            <p className="bad">
+              写稿至少需要一项资料。若没有可选项，请返回调整问题再核查。
+            </p>
+          )}
           {!!missing.length && (
             <p className="bad">
               第 {missing.join("、")}{" "}
@@ -1030,25 +1134,48 @@ function Outline({ s, act }: Props) {
           ? "确认后将调用编导 " +
             (groups.length - (changed ? 0 : (w?.done ?? 0))) +
             " 次，每批写完自动保存。完整稿件再交给独立审稿 1 次。"
-          : "仅把列出的问题发给资料核查并公开检索。请删去隐私信息。"}
+          : reusable > 0
+            ? "可沿用 " +
+              reusable +
+              " 条已查记录，保留原选择。新增、改动或未核实的 " +
+              (count - reusable) +
+              " 个问题将公开检索。"
+            : "仅把列出的问题发给资料核查并公开检索。请删去隐私信息。"}
       </p>
       <div className="bar">
         <button onClick={() => submit("back")}>
           {final ? "返回调整问题" : "返回定位"}
         </button>
         <button onClick={() => submit("save")}>保存</button>
+        {!final && (count < 1 || count > 12) && (
+          <small>请保留 1 到 12 个核查问题，当前有 {count} 个。</small>
+        )}
+        {!final && reusable > 0 && (
+          <button
+            disabled={count > 12}
+            onClick={() => act("check", { chapters, ids })}
+          >
+            全部重新检索
+          </button>
+        )}
         <div className="spacer" />
         <button
           className="primary"
-          disabled={final && !ids.length}
+          disabled={final ? !ids.length : count < 1 || count > 12}
           onClick={() => submit(final ? "write" : "check")}
         >
           <Check />
           {final
             ? completed.length && !changed
               ? "继续写稿并审稿"
-              : "确认最终大纲，写稿并审稿"
-            : "按这份结构查资料"}
+              : hasCopy && !changed
+                ? "重新写稿并审稿"
+                : "确认最终大纲，写稿并审稿"
+            : reusable > 0
+              ? count === reusable
+                ? "沿用资料，不调用模型"
+                : "只核查变动和未核实项"
+              : "按这份结构查资料"}
         </button>
       </div>
     </>

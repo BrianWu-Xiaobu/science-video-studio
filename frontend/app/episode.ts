@@ -27,6 +27,7 @@ export type Finding = {
   safe_claim: string;
   adopt: boolean;
   derived?: boolean;
+  stale?: boolean;
   checked: string;
   sources: {
     verified: boolean;
@@ -96,6 +97,7 @@ export type Episode = Recent & {
       impact: string;
       suggestion: string;
       recheck: boolean;
+      checkedBy?: number;
     }[];
   };
   reviewScope?: number[];

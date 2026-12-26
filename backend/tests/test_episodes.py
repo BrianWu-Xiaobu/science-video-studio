@@ -337,3 +337,190 @@ def test_time_budget():
     assert task_timeout("write", 1083) > 100
     assert task_timeout("write", 2500) > task_timeout("write", 1083)
     assert task_timeout("review") >= 240
+
+
+def test_research_only_changed_or_unverified_questions(studio):
+    act, get, _, calls, answers = studio
+    chapters = [dict(CH, questions=["甲", "乙", "丙"])]
+    answers["check"] = dict(
+        findings=[dict(FINDING, question_id=i) for i in (1, 2)]
+        + [dict(FINDING, question_id=3, sources=[])]
+    )
+    act("plan", mode="create", brief=BRIEF)
+    first = act("check", chapters=chapters)
+    assert first["findings"][2]["status"] == "未能核实"
+    act("back", ids=[2], chapters=chapters)
+    chapters[0]["questions"][1] = "第二问改了"
+    answers["check"] = dict(findings=[dict(FINDING, question_id=i) for i in (2, 1)])
+    second = act("check", chapters=chapters, reuse=True)
+    assert calls[-1] == (
+        "check",
+        [dict(id=1, question="第二问改了"), dict(id=2, question="丙")],
+    )
+    assert [f["id"] for f in second["findings"]] == [1, 2, 3]
+    assert [f["adopt"] for f in second["findings"]] == [False, True, True]
+    assert [f["question"] for f in second["findings"]] == ["甲", "第二问改了", "丙"]
+    act("back", ids=[2, 3], chapters=chapters)
+    n = len(calls)
+    third = act("check", chapters=chapters, reuse=True, consent=False, web=False)
+    assert third["stage"] == "evidence" and len(calls) == n
+    act("back", ids=[2, 3], chapters=chapters)
+    act("check", 403, chapters=chapters, reuse=False, consent=False, web=False)
+
+
+def test_formatting_and_quote_anchors(studio):
+    act, get, _, calls, answers = studio
+    text = "  “真的吗？”他说。\r\n\r\n下一段。\n"
+    act("manual", text=text, mode="review")
+    s = act("import", mode="review", brief={})
+    assert [l["text"].strip() for l in s["lines"]] == [
+        "“真的吗？”",
+        "他说。",
+        "下一段。",
+    ]
+    assert "".join(l["text"] for l in s["lines"]) == text
+
+
+def test_scoped_review_and_edits_retain_other_notes(studio):
+    act, get, _, calls, answers = studio
+    two = dict(REVIEW["comments"][0], line=2, quote="第二句")
+    answers["review"] = dict(summary="概述", comments=[REVIEW["comments"][0], two])
+    s = draft(act)
+    act("ignore", ids=[1])
+    answers["review"] = REVIEW
+    s = act("review", ids=[1])
+    assert s["review"]["comments"][1] == two and s["ignored"] == [1]
+    s = act("edit", ids=[1], text="新第一句。")
+    assert s["review"]["comments"] == [two] and s["ignored"] == [0]
+    assert s["history"][0]["lines"] == SCRIPT["lines"]
+
+
+def test_recheck_invalidates_old_support_even_after_revert(studio):
+    act, get, _, calls, answers = studio
+    answers["review"] = dict(
+        summary="待复核", comments=[dict(REVIEW["comments"][0], recheck=True)]
+    )
+    draft(act)
+    act("recheck", ids=[1])
+    s = act("cite", id=2)
+    assert not s["review"]["comments"][0]["recheck"]
+    act("cite", 422, id=2)
+    answers["check"] = dict(findings=[dict(FINDING, status="与原文冲突")])
+    s = act("recheck", ids=[1])
+    assert s["review"]["comments"][0]["recheck"]
+    assert s["lines"][0]["pending"] and not s["lines"][0]["refs"]
+    assert s["findings"][1]["stale"] and not s["findings"][1]["adopt"]
+    act("cite", 422, id=2)
+    act("edit", ids=[1], text="改动。")
+    act("edit", ids=[1], text="第一句话。")
+    act("cite", 422, id=2)
+
+
+def test_empty_reference_cannot_start_empty_review(studio):
+    act, _, _, calls, answers = studio
+    answers["reference"] = dict(technique="顺序", steps=["甲"], reusable="先提问")
+    act("reference", mode="reference", brief={})
+    s = act("reuse")
+    assert s["referenceOriginal"] and not s["text"]
+    act("import", 422, mode="review", brief={})
+    assert len(calls) == 1
+
+
+def test_plan_doesnt_lose_original_constraints(studio):
+    act, _, _, calls, _ = studio
+    act("manual", text="请用厨房里的道具，不要用人物开头", mode="create")
+    act("plan", mode="create", brief=BRIEF)
+    assert "厨房" in calls[0][1]["original"]
+
+
+def test_public_article_by_default():
+    parser = sources.Text()
+    parser.feed(
+        "<nav>登录</nav><main><article>"
+        + "正文" * 70
+        + "</article><aside>广告</aside></main><footer>推荐</footer>"
+    )
+    assert parser.body() == "正文" * 70
+
+
+def test_busy_revision_consent_quota_and_recovery(tmp_path, monkeypatch):
+    from app.storage import Episode
+    from sqlalchemy.orm import Session
+    from threading import Event, Thread
+    from app.model import reason
+
+    block = Event()
+    entered = Event()
+    calls = []
+
+    def stalled(task, payload, m):
+        calls.append(task)
+        entered.set()
+        block.wait(4)
+        raise ModelFailure(reason("quota exceeded"))
+
+    monkeypatch.setattr(workflow, "ask", stalled)
+    url = lambda ident: ROOT + "/" + ident
+    ident, other = map(str, [uuid4(), uuid4()])
+    params = dict(base_url="http://localhost", headers={"X-Studio": "local"})
+    app = create_app(tmp_path)
+    with TestClient(app, **params) as c:
+        for k in (ident, other):
+            c.post(ROOT, json=dict(id=k, text="保留文本"))
+        body = dict(rev=1, action="intent", text="用户的文本", consent=True)
+        worker = Thread(target=c.post, args=(url(ident),), kwargs=dict(json=body))
+        worker.start()
+        try:
+            assert entered.wait(3)
+            assert c.get(url(ident)).json()["job"] == "intent"
+            assert c.post(url(ident), json=body).status_code == 409
+            assert c.post(url(other), json=body).status_code == 409
+            assert (
+                c.post(
+                    url(other), json=dict(rev=1, action="store", text="允许仅保存")
+                ).status_code
+                == 200
+            )
+        finally:
+            block.set()
+            worker.join()
+        s = c.get(url(ident)).json()
+        assert "额度不足" in s["error"] and not s["job"] and s["text"] == "用户的文本"
+        with Session(app.state.db) as db:
+            e = db.get(Episode, ident)
+            e.job = "write"
+            e.state = {
+                **e.state,
+                "stage": "evidence",
+                "writing": {"groups": [[1], [2]], "done": 1, "lines": SCRIPT["lines"]},
+            }
+            db.commit()
+    with TestClient(create_app(tmp_path), **params) as c:
+        recovered = c.get(url(ident)).json()
+        assert not recovered["job"] and "中断" in recovered["error"]
+        assert recovered["writing"]["lines"] == SCRIPT["lines"]
+        assert c.get(url(other)).json()["text"] == "允许仅保存"
+        assert calls == ["intent"]
+
+
+@pytest.mark.parametrize(
+    "options", [[], [dict(title="改写过的标题", angle="手影", hook="游戏")]]
+)
+def test_outline_keeps_explicit_title(studio, options):
+    act, _, _, calls, answers = studio
+    text = "按这个大纲做一期视频《为什么会有影子》。手影、纸板、手影。"
+    answers["intent"] = dict(
+        mode="outline",
+        platform="B站",
+        seconds=60,
+        audience="学生",
+        goal="解释",
+        summary="",
+        question="",
+        options=options,
+    )
+    s = act("intent", text=text)
+    assert s["brief"]["title"] == "为什么会有影子"
+    assert act("plan", brief=s["brief"], mode="outline")["stage"] == "outline"
+    assert text in str(calls[-1])
+    assert not workflow.supplied_title("参考《十万个为什么》写一篇科普")

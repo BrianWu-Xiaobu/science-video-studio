@@ -18,18 +18,41 @@ class Text(HTMLParser):
         super().__init__()
         self.hidden = 0
         self.text = []
+        self.article = []
+        self.main = []
+        self.section = {"article": 0, "main": 0}
+        self.chrome = 0
 
     def handle_starttag(self, tag, attrs):
-        if tag in ("script", "style", "noscript", "template"):
+        if tag in ("script", "style", "noscript", "template", "svg"):
             self.hidden += 1
+        if tag in self.section:
+            self.section[tag] += 1
+        if tag in ("nav", "footer", "aside", "form"):
+            self.chrome += 1
 
     def handle_endtag(self, tag):
-        if tag in ("script", "style", "noscript", "template"):
+        if tag in ("script", "style", "noscript", "template", "svg"):
             self.hidden = max(0, self.hidden - 1)
+        if tag in self.section:
+            self.section[tag] = max(0, self.section[tag] - 1)
+        if tag in ("nav", "footer", "aside", "form"):
+            self.chrome = max(0, self.chrome - 1)
 
     def handle_data(self, data):
-        if not self.hidden:
+        if not self.hidden and not self.chrome:
             self.text.append(data)
+            if self.section["article"]:
+                self.article.append(data)
+            if self.section["main"]:
+                self.main.append(data)
+
+    def body(self):
+        for group in (self.article, self.main, self.text):
+            result = "\n".join(t.strip() for t in group if t.strip())
+            if len(result) >= 120 or group is self.text:
+                return result
+        return ""
 
 
 def normalized(s):
@@ -83,10 +106,12 @@ def read_page(url, *, extract=False):
                 body = res.read(3_000_000).decode(
                     res.headers.get_content_charset() or "utf-8", errors="ignore"
                 )
+                if res.headers.get_content_type() == "text/plain":
+                    return body if extract else normalized(body)
                 parser = Text()
                 parser.feed(body)
                 if extract:
-                    return "\n".join(t.strip() for t in parser.text if t.strip())
+                    return parser.body()
                 return normalized(" ".join(parser.text))
             finally:
                 c.close()
@@ -97,7 +122,7 @@ def read_page(url, *, extract=False):
 
 def verify(findings):
     urls = list(dict.fromkeys(s["url"] for f in findings for s in f["sources"][:2]))[
-        :16
+        :24
     ]
     with ThreadPoolExecutor(max_workers=6) as pool:
         pages = dict(zip(urls, pool.map(read_page, urls)))
