@@ -1,9 +1,6 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-  <img src="assets/logo.svg" alt="科普编导的行星场记板" width="180">
-</picture>
+<img src="assets/logo.png" alt="科普编导" width="180">
 
 # 科普编导 · AI 视频创作工作台
 
